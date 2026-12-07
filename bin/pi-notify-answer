@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Answer a pending pi-web extension dialog from a notification button.
+# Answer a pending pi-web extension dialog (from a notification button).
 #   pi-notify-answer <approve|deny> [title-hint | base64(title-hint)]
-# Requires pi-web's local API (PI_NOTIFY_WEB_URL, default http://127.0.0.1:8504).
+# Needs pi-web's local API (PI_NOTIFY_WEB_URL, default http://127.0.0.1:8504).
 set -uo pipefail
+
 CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
-exec "${PI_NOTIFY_PYTHON:-/usr/bin/python3}" - "${1:-approve}" "${2-}" "${PI_NOTIFY_WEB_URL:-http://127.0.0.1:8504}" <<'PY'
+STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
+mkdir -p "$STATE_DIR" 2>/dev/null
+LOG="$STATE_DIR/answer.log"
+
+"${PI_NOTIFY_PYTHON:-/usr/bin/python3}" - "${1:-approve}" "${2-}" "${PI_NOTIFY_WEB_URL:-http://127.0.0.1:8504}" <<'PY' 2>&1 | tee -a "$LOG"
 import base64, json, sys, urllib.request
 
 act, hint, base = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -35,7 +40,19 @@ except Exception as e:
     print(f"statuses failed: {e}")
     raise SystemExit(1)
 
-cands = [(st["sessionId"], st.get("cwd"), d)
+# The status payload has no cwd, so map session -> cwd from the session board.
+cwd_by_session = {}
+try:
+    board = get(f"{base}/api/session-board")
+    for listing in board.get("listings", []):
+        cwd = listing.get("cwd")
+        for s in listing.get("sessions", []):
+            if isinstance(cwd, str) and cwd:
+                cwd_by_session[s.get("id", "")] = cwd
+except Exception:
+    pass
+
+cands = [(st["sessionId"], st.get("cwd") or cwd_by_session.get(st["sessionId"]), d)
          for st in data.get("statuses", [])
          for d in (st.get("pendingDialogs") or [])
          if d.get("kind") in ("confirm", "select")]
@@ -47,17 +64,27 @@ if not cands:
 pick = None
 if hint:
     for c in cands:
-        t = (c[2].get("title") or "").strip()
-        if t and (t in hint or hint in t):
+        title = (c[2].get("title") or "").strip()
+        if title and (title in hint or hint in title):
             pick = c
             break
 pick = pick or cands[-1]
 sid, cwd, dlg = pick
+
+# Never send a null cwd: the daemon rejects the whole request with 400.
+payload = {"dialogId": dlg["dialogId"], "value": act == "approve"}
+if isinstance(cwd, str) and cwd:
+    payload["cwd"] = cwd
+
 try:
-    res = post(f"{base}/api/sessions/{sid}/dialogs/answer",
-               {"dialogId": dlg["dialogId"], "value": act == "approve", "cwd": cwd})
-    print(f"{act}: session={sid[:8]} dialog={dlg['dialogId']} -> {json.dumps(res)[:120]}")
+    res = post(f"{base}/api/sessions/{sid}/dialogs/answer", payload)
+    print(f"{act}: session={sid[:8]} dialog={dlg['dialogId']} -> {json.dumps(res)[:160]}")
 except Exception as e:
-    print(f"answer failed: {e}")
+    body = ""
+    try:
+        body = e.read().decode("utf-8", "replace")[:300]
+    except Exception:
+        pass
+    print(f"answer failed: {e} {body}")
     raise SystemExit(1)
 PY

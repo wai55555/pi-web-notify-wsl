@@ -116,6 +116,14 @@ Pi-side settings (in `settings.json` of your agent dir) used by the extensions:
 - **Sounds** are played by whatever already calls `paplay` (pi-notify does).
   This package only provides the shim; it does not implement its own audio path.
 
+## Verifying the approval popup
+
+Run `/notify-approval-test` in pi-web. It opens a plain `ctx.ui.confirm` dialog —
+**nothing is executed** — and the notification should appear with
+`承認` / `却下`. Pressing either button answers that dialog (a line is appended to
+`~/.local/share/pi-notify/answer.log`; the chat shows "承認されました（テスト）" /
+"却下されました（テスト）").
+
 ## Troubleshooting
 
 - **Two popups / duplicate notifications**: another package is also calling

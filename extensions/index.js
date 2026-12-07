@@ -153,4 +153,15 @@ export default function (pi) {
       ctx.ui?.notify?.(`Popups for this session are titled "${title}"`, "info");
     },
   });
+
+  pi.registerCommand("notify-approval-test", {
+    description: "承認ボタンの動作確認（何も実行しません）: /notify-approval-test",
+    handler: async (_args, ctx) => {
+      const ok = await ctx.ui.confirm(
+        "承認ボタンのテスト",
+        "このダイアログに、通知の「承認」「却下」ボタンで答えてください。何も実行されません。",
+      );
+      ctx.ui?.notify?.(ok ? "承認されました（テスト）" : "却下されました（テスト）", "info");
+    },
+  });
 }
