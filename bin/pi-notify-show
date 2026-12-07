@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Show a non-activating Windows popup from WSL.
+#   pi-notify-show <title> <body> [seconds] [action-hint]
+#   seconds: 0 = stay until clicked
+#   action-hint: adds 承認 / 却下 / pi-web buttons (needs pi-web for the answer API)
+set -uo pipefail
+
+CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+WIN_DIR="${PI_NOTIFY_WIN_DIR:?config.env missing PI_NOTIFY_WIN_DIR}"
+PWSH="${PI_NOTIFY_PWSH:-C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe}"
+STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
+LOG="$STATE_DIR/delivery.log"
+mkdir -p "$STATE_DIR" 2>/dev/null
+
+WIN_DIR_UNIX=$(wslpath -u "$WIN_DIR" 2>/dev/null || echo "$WIN_DIR")
+POPUP="$WIN_DIR_UNIX/popup.ps1"
+[ -f "$POPUP" ] || exit 0
+
+title="${1-}"; body="${2-}"; secs="${3:-6}"; hint="${4-}"
+hint_b64=""
+if [ -n "$hint" ]; then hint_b64=$(printf '%s' "$hint" | base64 -w0); fi
+
+msgdir="$WIN_DIR_UNIX/msg"; mkdir -p "$msgdir" 2>/dev/null
+msg=$(mktemp "$msgdir/msg-XXXXXX.txt" 2>/dev/null) || exit 0
+printf '%s\n%s\n' "$title" "$body" >"$msg"
+wmsg=$(wslpath -w "$msg")
+printf '%s\tpopup(ext)\t%s\t%s\n' "$(date -Is)" "$title" "$body" >>"$LOG" 2>/dev/null
+
+args="'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','$(wslpath -w "$POPUP")','-MsgFile','$wmsg','-Seconds','$secs'"
+[ -n "$hint_b64" ] && args="$args,'-ActionHintB64','$hint_b64'"
+
+"$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
+  -NoProfile -NonInteractive -Command \
+  "Start-Process -FilePath '$PWSH' -WindowStyle Hidden -ArgumentList $args" >/dev/null 2>&1 &
+exit 0

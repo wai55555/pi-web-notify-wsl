@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Answer a pending pi-web extension dialog from a notification button.
+#   pi-notify-answer <approve|deny> [title-hint | base64(title-hint)]
+# Requires pi-web's local API (PI_NOTIFY_WEB_URL, default http://127.0.0.1:8504).
+set -uo pipefail
+CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+exec "${PI_NOTIFY_PYTHON:-/usr/bin/python3}" - "${1:-approve}" "${2-}" "${PI_NOTIFY_WEB_URL:-http://127.0.0.1:8504}" <<'PY'
+import base64, json, sys, urllib.request
+
+act, hint, base = sys.argv[1], sys.argv[2], sys.argv[3]
+if hint:
+    try:
+        hint = base64.b64decode(hint.encode()).decode("utf-8", "replace")
+    except Exception:
+        pass
+
+
+def get(url):
+    with urllib.request.urlopen(url, timeout=5) as r:
+        return json.load(r)
+
+
+def post(url, payload):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                 headers={"content-type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return json.load(r)
+
+
+try:
+    data = get(f"{base}/api/sessions/statuses")
+except Exception as e:
+    print(f"statuses failed: {e}")
+    raise SystemExit(1)
+
+cands = [(st["sessionId"], st.get("cwd"), d)
+         for st in data.get("statuses", [])
+         for d in (st.get("pendingDialogs") or [])
+         if d.get("kind") in ("confirm", "select")]
+
+if not cands:
+    print("no pending dialog")
+    raise SystemExit(2)
+
+pick = None
+if hint:
+    for c in cands:
+        t = (c[2].get("title") or "").strip()
+        if t and (t in hint or hint in t):
+            pick = c
+            break
+pick = pick or cands[-1]
+sid, cwd, dlg = pick
+try:
+    res = post(f"{base}/api/sessions/{sid}/dialogs/answer",
+               {"dialogId": dlg["dialogId"], "value": act == "approve", "cwd": cwd})
+    print(f"{act}: session={sid[:8]} dialog={dlg['dialogId']} -> {json.dumps(res)[:120]}")
+except Exception as e:
+    print(f"answer failed: {e}")
+    raise SystemExit(1)
+PY

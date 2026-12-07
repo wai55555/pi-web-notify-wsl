@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# notify-send shim for WSL: deliver libnotify-style notifications to Windows.
+#   notify-send -a <app> -- <title> <body>
+# Channels: popup (default) | toast | both | off   -> `pi-notify-visual set <mode>`
+set -uo pipefail
+
+CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+WIN_DIR="${PI_NOTIFY_WIN_DIR:?config.env missing PI_NOTIFY_WIN_DIR}"
+PWSH="${PI_NOTIFY_PWSH:-C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe}"
+STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
+LOG="$STATE_DIR/delivery.log"
+VCONF="$STATE_DIR/visual.conf"
+FCONF="$STATE_DIR/filter.conf"
+MUTEFLAG="$STATE_DIR/mute-next-sound"
+mkdir -p "$STATE_DIR" 2>/dev/null
+
+WIN_DIR_UNIX=$(wslpath -u "$WIN_DIR" 2>/dev/null || echo "$WIN_DIR")
+MSGDIR="$WIN_DIR_UNIX/msg"
+POPUP="$WIN_DIR_UNIX/popup.ps1"
+TOAST="$WIN_DIR_UNIX/toast.ps1"
+[ -f "$POPUP" ] || POPUP="$WIN_DIR_UNIX/popup.ps1"
+
+mode=popup
+[ -r "$VCONF" ] && mode=$(sed -n '1p' "$VCONF")
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -a|--app-name|-i|--icon|-t|--expire-time|-u|--urgency|-c|--category|-h|--hint|-r|--replace-id)
+      shift 2 2>/dev/null || shift ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+title="${1-}"; [ $# -gt 0 ] && shift
+body="${1-}"
+
+if [ -r "$FCONF" ]; then
+  while IFS= read -r pat; do
+    [ -n "$pat" ] || continue
+    case "$body" in
+      *"$pat"*)
+        printf '%s\tdropped(%s)\t%s\t%s\n' "$(date -Is)" "$pat" "$title" "$body" >>"$LOG" 2>/dev/null
+        date +%s >"$MUTEFLAG" 2>/dev/null
+        exit 0 ;;
+    esac
+  done <"$FCONF"
+fi
+
+case "$mode" in
+  off|none) exit 0 ;;
+esac
+
+mkdir -p "$MSGDIR" 2>/dev/null
+msg=$(mktemp "$MSGDIR/msg-XXXXXX.txt" 2>/dev/null) || exit 0
+printf '%s\n%s\n' "$title" "$body" >"$msg"
+wmsg=$(wslpath -w "$msg")
+printf '%s\t%s\t%s\t%s\n' "$(date -Is)" "$mode" "$title" "$body" >>"$LOG" 2>/dev/null
+
+if [ "$mode" = "toast" ] || [ "$mode" = "both" ]; then
+  "$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
+    -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass \
+    -File "$(wslpath -w "$TOAST")" -MsgFile "$wmsg" >/dev/null 2>&1
+fi
+
+if [ "$mode" = "popup" ] || [ "$mode" = "both" ]; then
+  "$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
+    -NoProfile -NonInteractive -Command \
+    "Start-Process -FilePath '$PWSH' -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','$(wslpath -w "$POPUP")','-MsgFile','$wmsg'" \
+    >/dev/null 2>&1
+else
+  rm -f "$msg"
+fi
+exit 0

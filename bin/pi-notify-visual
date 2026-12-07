@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Choose how notifications are shown: popup | toast | both | off
+set -uo pipefail
+CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
+VCONF="$STATE_DIR/visual.conf"
+mkdir -p "$STATE_DIR" 2>/dev/null
+cur() { [ -r "$VCONF" ] && sed -n '1p' "$VCONF" || echo popup; }
+usage() { echo "usage: pi-notify-visual [list|get|set <popup|toast|both|off>|test]"; }
+case "${1:-list}" in
+  list) printf 'current: %s\n\n  popup  always-visible non-activating window (immune to Windows notification settings)\n  toast  Windows action-center toast (WinRT; may be suppressed by Focus assist / unregistered AUMID)\n  both   popup + toast\n  off    nothing (sound only)\n' "$(cur)" ;;
+  get) cur ;;
+  set) case "${2:-}" in popup|toast|both|off) printf '%s\n' "$2" >"$VCONF"; echo "set: $2" ;; *) usage; exit 1 ;; esac ;;
+  test) echo "mode=$(cur)"; "${PI_NOTIFY_NOTIFY_SEND:-$(dirname "$0")/notify-send}" -a Pi -- "Pi (test)" "visual notification test"; sleep 1; tail -1 "$STATE_DIR/delivery.log" 2>/dev/null ;;
+  *) usage; exit 1 ;;
+esac

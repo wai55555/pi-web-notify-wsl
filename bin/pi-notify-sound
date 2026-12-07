@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Choose the sound pi-notify plays (WSL -> Windows WAV).
+set -uo pipefail
+CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
+SOUND_CONF="$STATE_DIR/sound.conf"
+WIN_DIR="${PI_NOTIFY_WIN_DIR:-}"
+mkdir -p "$STATE_DIR" 2>/dev/null
+
+declare -A PRESETS=(
+  [chime]="$WIN_DIR\\sounds\\complete.wav"
+  [error]="$WIN_DIR\\sounds\\error.wav"
+  [notify]='C:\Windows\Media\Windows Notify System Generic.wav'
+  [calendar]='C:\Windows\Media\Windows Notify Calendar.wav'
+  [ding]='C:\Windows\Media\Windows Ding.wav'
+  [chimes]='C:\Windows\Media\chimes.wav'
+  [alarm]='C:\Windows\Media\Alarm02.wav'
+  [none]='none'
+)
+usage() { cat <<EOF
+usage: pi-notify-sound <list|get|set <preset|file>|test>
+presets: chime error notify calendar ding chimes alarm none
+EOF
+}
+current() { [ -r "$SOUND_CONF" ] && sed -n '1p' "$SOUND_CONF" || echo "${PRESETS[chime]}"; }
+
+case "${1:-list}" in
+  list) printf 'current: %s\n\npresets:\n' "$(current)"; for k in chime error notify calendar ding chimes alarm none; do printf '  %-9s %s\n' "$k" "${PRESETS[$k]}"; done ;;
+  get) current ;;
+  set)
+    [ $# -ge 2 ] || { usage; exit 1; }
+    v="$2"
+    if [ -n "${PRESETS[$v]:-}" ]; then v="${PRESETS[$v]}"; elif [ -f "$v" ]; then v=$(wslpath -w "$v"); fi
+    printf '%s\n' "$v" >"$SOUND_CONF"; echo "set: $v" ;;
+  test) echo "playing: $(current)"; "${PI_NOTIFY_PAPLAY:-$(dirname "$0")/paplay}" --volume=65535 test; sleep 1; tail -2 "$STATE_DIR/delivery.log" 2>/dev/null ;;
+  *) usage; exit 1 ;;
+esac

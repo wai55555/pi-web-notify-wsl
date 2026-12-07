@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# paplay shim for WSL: play a Windows WAV instead of PulseAudio.
+#   paplay --volume=N <file>          (the file argument is ignored)
+# Configure the sound with `pi-notify-sound set <preset|file>`.
+set -uo pipefail
+
+CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
+LOG="$STATE_DIR/delivery.log"
+SOUND_CONF="$STATE_DIR/sound.conf"
+MUTEFLAG="$STATE_DIR/mute-next-sound"
+PWSH_UNIX="$(wslpath -u "${PI_NOTIFY_PWSH:-C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe}" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)"
+DEFAULT_WAV="${PI_NOTIFY_WAV:-${PI_NOTIFY_WIN_DIR:-}\\sounds\\complete.wav}"
+
+if [ -r "$MUTEFLAG" ]; then
+  flagged=$(sed -n '1p' "$MUTEFLAG" 2>/dev/null || echo 0)
+  now=$(date +%s); rm -f "$MUTEFLAG"
+  if [ $(( now - flagged )) -le 3 ]; then
+    printf '%s\t[sound] skipped (filtered notification)\n' "$(date -Is)" >>"$LOG" 2>/dev/null
+    exit 0
+  fi
+fi
+
+WAV="${PI_NOTIFY_WAV:-}"
+[ -n "$WAV" ] || { [ -r "$SOUND_CONF" ] && WAV=$(sed -n '1p' "$SOUND_CONF"); }
+[ -n "$WAV" ] || WAV="$DEFAULT_WAV"
+case "$WAV" in none|off|mute) exit 0 ;; esac
+
+[ -x "$PWSH_UNIX" ] || exit 0
+start=$(date +%s%3N)
+printf '%s\t[sound] start wav=%s\n' "$(date -Is)" "$WAV" >>"$LOG" 2>/dev/null
+rc=0
+timeout 4 "$PWSH_UNIX" -NoProfile -NonInteractive -WindowStyle Hidden -Command \
+  "(New-Object System.Media.SoundPlayer '$WAV').PlaySync()" >/dev/null 2>&1 || rc=$?
+printf '%s\t[sound] done rc=%s ms=%s\n' "$(date -Is)" "$rc" "$(( $(date +%s%3N) - start ))" >>"$LOG" 2>/dev/null
+exit 0

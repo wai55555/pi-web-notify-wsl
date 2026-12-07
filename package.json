@@ -1,0 +1,31 @@
+{
+  "name": "pi-web-notify-wsl",
+  "version": "0.1.0",
+  "description": "Windows notifications for the Pi coding agent on WSL: sticky, answerable approvals, pi-web window focus, sounds",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-web",
+    "wsl",
+    "windows",
+    "notification",
+    "approval"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "extensions",
+    "bin",
+    "windows",
+    "install.sh",
+    "README.md",
+    "README.ja.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/index.js",
+      "./extensions/auto-continue.js"
+    ]
+  }
+}

@@ -1,0 +1,117 @@
+# pi-web-notify-wsl
+
+**WSL 上の [pi-web](https://github.com/Gang-of-Beads/pi-web)** に Windows の通知を付ける詰め合わせ。
+フォーカスを奪わないポップアップ、**通知から直接押せる承認ボタン**、フルスクリーンの pi-web を
+ワンクリックで前面化、効果音。
+
+> 対象は pi-web on WSL。通知の土台（shim）自体は pi-web 非依存で、WSL 上の Pi なら何でも使えますが、
+> 目玉の「承認を通知から押す」「pi-web ウィンドウを前面化」は pi-web のローカル API とページに依存します。
+>
+> 個人環境で日常運用していたものを切り出したものです。Windows 11 + WSL2 (Ubuntu) / Pi 1.6.x / pi-web 16.x で動作確認。
+
+## できること
+
+| 機能 | 動作場所 | pi-web 必須? |
+|---|---|---|
+| フォーカスを奪わないポップアップ（Alt+Tab・タスクバーに出ない） | Windows (PowerShell) | いいえ |
+| タイトルに **Pi のセッション名**（無ければワークスペース名） | Pi 拡張 | いいえ |
+| 本文に **返答の抜粋**（"Task complete" の代わり） | Pi 拡張 | いいえ |
+| **承認は消えない**（`承認` / `却下` ボタン付き、クリックまで残る） | Windows + WSL shim | **はい** |
+| 通知クリックで pi-web ウィンドウを前面化（フルスクリーン維持） | Windows | はい |
+| Windows の WAV で効果音（プリセット切替） | WSL shim | いいえ |
+| 通信断で再試行を使い切ったら自動で「続けて」 | Pi 拡張 | いいえ |
+
+作った理由: WSL 上の Pi は Windows 通知を直接出せず、数秒で消えるトーストは
+**承認ダイアログを見落とす**原因になります。このパッケージは Windows の通知基盤に
+頼らず自前のウィンドウを描くので、AUMID 未登録や集中モードでも表示できます。
+
+## 必要環境
+
+- WSL2（Windows interop 有効、`powershell.exe` が起動できる）
+- PowerShell 5.1（Windows 10/11 標準）
+- Pi（`@earendil-works/pi-coding-agent`）、承認ボタンを使うなら pi-web
+- 任意: [`@ethantang1024/pi-notify`](https://www.npmjs.com/package/@ethantang1024/pi-notify)（効果音の呼び出し元）
+
+## インストール
+
+```bash
+git clone https://github.com/<you>/pi-web-notify-wsl
+cd pi-web-notify-wsl
+./install.sh
+pi install .
+```
+
+Pi 側で `/reload`（またはセッションd再起動）。確認:
+
+```bash
+pi-notify-visual test
+pi-notify-sound test
+pi-notify-visual set popup   # popup | toast | both | off
+pi-notify-sound set chime    # chime | error | notify | calendar | ding | chimes | alarm | none
+```
+
+## 仕組み
+
+```
+Pi (WSL) --拡張--> pi-notify-show --> PowerShell --> popup.ps1（非アクティブ化ウィンドウ）
+pi-notify --notify-send--> bin/notify-send --> popup.ps1 / toast.ps1
+          --paplay-------> bin/paplay       --> SoundPlayer（Windows の WAV）
+ポップアップのボタン --> wsl.exe --> pi-notify-answer --> pi-web API
+```
+
+`bin/notify-send` / `bin/paplay` は PATH 上の差し替えなので、`notify-send` や
+`paplay` を呼ぶ Pi の通知パッケージ（例: `@ethantang1024/pi-notify`）はそのまま
+Windows に流れます。
+
+## 設定
+
+状態は `~/.local/share/pi-notify/`（`PI_NOTIFY_STATE_DIR` で変更可）:
+
+| ファイル | 用途 |
+|---|---|
+| `config.env` | `install.sh` が生成（Windows パス・pi-web URL） |
+| `visual.conf` | `popup`（既定）/ `toast` / `both` / `off` |
+| `sound.conf` | 再生する WAV の Windows パス、または `none` |
+| `filter.conf` | 1行1パターン。本文に一致する通知を捨てる（例 `An error occurred`） |
+| `delivery.log` | 配信記録（時刻・経路・タイトル・本文） |
+
+Pi 側の設定例:
+
+```json
+{
+  "notify": { "sound": true, "onError": false, "onComplete": true, "onQuestion": true, "minWorkMs": 2000 },
+  "retry": { "maxRetries": 6, "baseDelayMs": 2000, "maxAgentDelayMs": 120000 }
+}
+```
+
+`auto-continue` は `<agent dir>/auto-continue.json` を読みます:
+
+```json
+{ "enabled": true, "maxAttempts": 3, "delaysMs": [5000, 15000, 30000], "message": "続けて" }
+```
+
+## 制限
+
+- **フォーカス判定**: pi-notify の「見ている間は黙る」は TUI の DECSET 1004 が前提。
+  pi-web ではフォーカス情報が無いため常に通知します。そのため通常通知は6秒で消し、
+  承認だけ固定表示にしています。
+- **トーストは best effort**: Windows は送信元 AUMID が未登録だとトーストを表示せず、
+  通知履歴に残すだけになります（既定の PowerShell AUMID はスタートメニューの
+  「Windows PowerShell」ショートカットで登録されます）。確実に出したいなら `popup`。
+- **承認ボタン**は pi-web の status API から保留中の `confirm`/`select` を探して答えます。
+  該当が無ければ何もしません。
+- **効果音**は `paplay` を呼ぶ側（pi-notify など）が鳴らします。本パッケージは shim のみ。
+
+## トラブルシューティング
+
+- **通知が二重に出る**: 他のパッケージも `notify-send` を呼んでいます。
+  `pi-notify-visual set off` にすると、このパッケージの拡張だけが表示します（音は元のパッケージのまま）。
+- **何も出ない**: `pi-notify-visual get` が `off` になっていないか、
+  `~/.local/share/pi-notify/delivery.log` と `%LOCALAPPDATA%\pi-notify\popup-error.log` を確認。
+- **クリックで新規タブが開く**: 既存ウィンドウを見つけられていません。
+  `activate fallback: launched ...` と候補一覧がログに残り、最後に一致した HWND は `browser.hwnd` にキャッシュされます。
+- **ポップアップが前面に出ない**: ログの `stoleFocus` を確認（`WS_EX_NOACTIVATE` なので奪わない設計です）。
+
+## ライセンス
+
+MIT（効果音は `@mohak34/opencode-notifier` MIT — [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
