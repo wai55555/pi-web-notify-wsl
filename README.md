@@ -86,6 +86,15 @@ State lives in `~/.local/share/pi-notify/` (override with `PI_NOTIFY_STATE_DIR`)
 | `filter.conf` | one substring per line; matching notifications are dropped (e.g. `An error occurred`) |
 | `delivery.log` | what was dispatched (time, channel, title, body) |
 
+The popup window is painted by `windows/popup.ps1`; its transparency and size
+live in `%LOCALAPPDATA%\pi-notify\pi-notify.json` next to it:
+
+```json
+{ "answerCmd": "…/pi-notify-answer", "baseUrl": "http://127.0.0.1:8504", "opacity": 0.82 }
+```
+
+`opacity` accepts 0.35 – 1.0 (default `0.82`).
+
 Pi-side settings (in `settings.json` of your agent dir) used by the extensions:
 
 ```json

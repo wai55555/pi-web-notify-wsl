@@ -34,7 +34,8 @@ cp -f "$REPO_DIR/windows/sounds/LICENSE.txt" "$WIN_DIR/sounds/LICENSE.txt"
 cat > "$WIN_DIR/pi-notify.json" <<JSON
 {
   "answerCmd": "$BIN_DIR/pi-notify-answer",
-  "baseUrl": "${PI_NOTIFY_WEB_URL:-http://127.0.0.1:8504}"
+  "baseUrl": "${PI_NOTIFY_WEB_URL:-http://127.0.0.1:8504}",
+  "opacity": 0.82
 }
 JSON
 

@@ -173,7 +173,13 @@ public class PiWin32 {
   $form.TopMost = $true
   $form.ShowInTaskbar = $false
   $form.BackColor = [System.Drawing.Color]::FromArgb(28, 28, 30)
-  $form.Opacity = 0.96
+  # Transparency: opaque notifications were easy to miss against a bright
+  # desktop, so default to a slightly translucent window (configurable).
+  $opacity = 0.82
+  if ($null -ne $cfg.opacity) {
+    try { $opacity = [Math]::Min(1.0, [Math]::Max(0.35, [double]$cfg.opacity)) } catch { }
+  }
+  $form.Opacity = $opacity
   $form.Size = New-Object System.Drawing.Size(420, $height)
   $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
   $form.Location = New-Object System.Drawing.Point(($area.Right - 436), ($area.Bottom - ($height + 44)))

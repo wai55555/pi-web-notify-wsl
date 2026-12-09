@@ -75,6 +75,15 @@ Windows に流れます。
 | `filter.conf` | 1行1パターン。本文に一致する通知を捨てる（例 `An error occurred`） |
 | `delivery.log` | 配信記録（時刻・経路・タイトル・本文） |
 
+ポップアップの見た目は `windows/popup.ps1` が描画し、透過度などは同じ場所の
+`%LOCALAPPDATA%\pi-notify\pi-notify.json` で調整できます:
+
+```json
+{ "answerCmd": "…/pi-notify-answer", "baseUrl": "http://127.0.0.1:8504", "opacity": 0.82 }
+```
+
+`opacity` は 0.35〜1.0（既定 `0.82`）。
+
 Pi 側の設定例:
 
 ```json
