@@ -1,0 +1,81 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Shell syntax (bash -n)
+        run: |
+          set -e
+          for f in install.sh bin/*; do
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+
+      - name: shellcheck
+        run: |
+          if command -v shellcheck >/dev/null; then
+            shellcheck -S warning -e SC1090,SC1091 install.sh bin/*
+          else
+            echo "shellcheck not installed, skipping"
+          fi
+
+      - name: PowerShell syntax (popup.ps1, toast.ps1)
+        shell: pwsh
+        run: |
+          $fail = $false
+          foreach ($f in @('windows/popup.ps1', 'windows/toast.ps1')) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
+            if ($errors -and $errors.Count -gt 0) {
+              $fail = $true
+              Write-Host "::error file=$f::$($errors[0].Message)"
+            } else {
+              Write-Host "ok: $f"
+            }
+          }
+          if ($fail) { exit 1 }
+
+      - name: Extensions load and register
+        run: |
+          node --input-type=module -e '
+            import { strict as assert } from "node:assert";
+            const mods = [
+              ["extensions/index.js", ["notify-visual", "notify-approval-test"]],
+              ["extensions/auto-continue.js", ["auto-continue"]],
+            ];
+            for (const [file, expected] of mods) {
+              const m = await import(new URL(file, `file://${process.cwd()}/`));
+              assert.equal(typeof m.default, "function", `${file}: default export must be a function`);
+              const cmds = [];
+              m.default({ on: () => {}, registerCommand: (n) => cmds.push(n), getSessionName: () => "ci" });
+              for (const c of expected) assert.ok(cmds.includes(c), `${file}: missing /${c}`);
+              console.log(`ok: ${file} (${cmds.join(", ")})`);
+            }
+          '
+
+      - name: package.json sanity
+        run: |
+          node -e '
+            const p = require("./package.json");
+            const need = ["name","version","license","repository","pi"];
+            for (const k of need) if (!p[k]) { console.error("missing", k); process.exit(1); }
+            if (!Array.isArray(p.pi.extensions) || p.pi.extensions.length === 0) { console.error("pi.extensions missing"); process.exit(1); }
+            const fs = require("fs");
+            for (const f of p.pi.extensions) if (!fs.existsSync(f)) { console.error("pi.extensions file missing:", f); process.exit(1); }
+            for (const f of ["install.sh","windows/popup.ps1","windows/toast.ps1","bin/notify-send","LICENSE"]) {
+              if (!fs.existsSync(f)) { console.error("missing file:", f); process.exit(1); }
+            }
+            console.log("package.json ok");
+          '

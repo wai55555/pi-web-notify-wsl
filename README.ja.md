@@ -35,11 +35,15 @@
 ## インストール
 
 ```bash
-git clone https://github.com/<you>/pi-web-notify-wsl
-cd pi-web-notify-wsl
-./install.sh
-pi install .
+pi install git:github.com/wai55555/pi-web-notify-wsl
+# もしくはチェックアウトから
+git clone https://github.com/wai55555/pi-web-notify-wsl && cd pi-web-notify-wsl && pi install .
 ```
+
+**セルフインストール**: 初回のセッションで、拡張が shim と Windows 側ヘルパーを
+自動配置します（冪等。書き込みは `~/.local/bin` と `%LOCALAPPDATA%\pi-notify` のみ）。
+自動実行を止めたいときは `PI_NOTIFY_AUTO_INSTALL=0` を設定し、`./install.sh` を手動実行してください。
+ログは `~/.local/share/pi-notify/bootstrap.log`。
 
 Pi 側で `/reload`（またはセッションd再起動）。確認:
 

@@ -1,101 +1,104 @@
 # pi-web-notify-wsl
 
-Windows notifications for **[pi-web](https://github.com/Gang-of-Beads/pi-web) running inside WSL**:
-a popup that never steals focus, **approvals you can answer right from the notification**,
+**Windows notifications for [pi-web](https://github.com/Gang-of-Beads/pi-web) running inside WSL** —
+a popup that never steals focus, **approvals you can answer straight from the notification**,
 one-click focus for the fullscreen pi-web window, and sounds.
 
-> Scope: built for pi-web on WSL. The notification plumbing itself is
-> pi-web-agnostic (any Pi process on WSL can call the shims), but the headline
-> features — answerable approvals and focusing the pi-web window — use pi-web's
-> local API and page.
->
-> Status: extracted from a personal setup that has been running daily. Tested on
-> Windows 11 + WSL2 (Ubuntu) with Pi 1.6.x and pi-web 16.x.
+```
+notification ──▶ Pi (session name)
+                承認待ち: git push --force-with-lease origin main を実行してよいですか？
+                [ 承認 ] [ 却下 ] [ pi-web ]
+```
 
-## What it does
+Toasts disappear after a few seconds, which is exactly when an approval is easy to
+miss. This package draws its own window instead: approvals stay on screen until you
+answer them, and the answer goes straight back to pi-web's dialog.
 
-| Feature | Where it runs | Needs pi-web? |
+## Features
+
+| Feature | Runs in | Needs pi-web? |
 |---|---|---|
-| Non-activating popup (never steals focus, never appears in Alt+Tab) | Windows, via PowerShell | no |
-| Title shows the **Pi session name** (falls back to the workspace folder) | Pi extension | no |
-| Body shows a **short excerpt of the assistant reply** instead of "Task complete" | Pi extension | no |
-| **Sticky approvals**: the popup stays until clicked, with `承認` / `却下` buttons | Windows + WSL shim | **yes** (answers pi-web dialogs) |
-| Click the notification to bring the pi-web window to the front (keeps fullscreen) | Windows | yes (a pi-web window to focus) |
-| Sounds from Windows WAVs, switchable presets | WSL shim | no |
-| Auto-resend `続けて` after an exhausted provider retry (`UND_ERR_SOCKET`, …) | Pi extension | no |
+| Non-activating popup (`WS_EX_NOACTIVATE`) — never takes focus, never shows in Alt+Tab | Windows / PowerShell | no |
+| Title = **Pi session name** (falls back to the workspace directory) | Pi extension | no |
+| Body = **short excerpt of the assistant reply** instead of "Task complete" | Pi extension | no |
+| **Sticky approvals** with `承認` / `却下` buttons, answered via pi-web's dialog API | Windows + WSL shim | **yes** |
+| Clicking the popup focuses the existing pi-web window (keeps fullscreen, no new tab) | Windows | yes |
+| Sounds played from Windows WAVs, switchable presets | WSL shim | no |
+| Auto-resend `続けて` when a provider keeps failing (`UND_ERR_SOCKET`, …) | Pi extension | no |
 
-Why this exists: Pi on WSL cannot show Windows notifications by itself, and a
-plain toast is easy to miss when it disappears after a few seconds — approvals
-especially. This package draws its own popup instead of relying on the Windows
-notification platform, so it also works when the notification AUMID is not
-registered or Focus assist is on.
+`bin/notify-send` and `bin/paplay` are drop-in replacements on `PATH`, so any Pi
+notification package that shells out to them (for example
+[`@ethantang1024/pi-notify`](https://www.npmjs.com/package/@ethantang1024/pi-notify))
+is routed to Windows automatically.
 
 ## Requirements
 
-- WSL2 with Windows interop enabled (`powershell.exe` reachable)
-- PowerShell 5.1 (built into Windows 10/11)
-- Pi (`@earendil-works/pi-coding-agent`) — and, for the approval buttons, pi-web
-- Optional: [`@ethantang1024/pi-notify`](https://www.npmjs.com/package/@ethantang1024/pi-notify) for sounds
-  (this package deliberately does not ship a second sound player; see below)
+- WSL2 with Windows interop enabled (`cmd.exe` / `powershell.exe` reachable)
+- PowerShell 5.1 (ships with Windows 10/11)
+- [Pi](https://pi.dev) 1.6+ (`@earendil-works/pi-coding-agent`), and pi-web for the approval buttons
+- Optional: `@ethantang1024/pi-notify` if you also want its sounds (see below)
 
 ## Install
 
 ```bash
-git clone https://github.com/<you>/pi-web-notify-wsl
-cd pi-web-notify-wsl
-./install.sh                 # writes shims to ~/.local/bin, helpers to %LOCALAPPDATA%\pi-notify
-pi install .                 # or: pi install git:github.com/<you>/pi-web-notify-wsl
+pi install git:github.com/wai55555/pi-web-notify-wsl
+# or, from a checkout:
+git clone https://github.com/wai55555/pi-web-notify-wsl && cd pi-web-notify-wsl && pi install .
 ```
 
-Then in Pi run `/reload` (or restart the session daemon).
+Then `/reload` in Pi (or restart the session daemon).
+
+**Self-install:** the extensions install the shell shims and the Windows helper
+scripts on the first session inside WSL (idempotent, writes only into
+`~/.local/bin` and `%LOCALAPPDATA%\pi-notify`). Set `PI_NOTIFY_AUTO_INSTALL=0` to
+opt out and run `./install.sh` yourself. Progress is in
+`~/.local/share/pi-notify/bootstrap.log`.
 
 Verify:
 
 ```bash
-pi-notify-visual test        # popup
-pi-notify-sound test         # sound
-pi-notify-visual set popup   # popup | toast | both | off
-pi-notify-sound set chime    # chime | error | notify | calendar | ding | chimes | alarm | none
+pi-notify-visual test         # popup
+pi-notify-sound test          # sound
+pi-notify-visual set popup    # popup | toast | both | off
+pi-notify-sound set chime     # chime | error | notify | calendar | ding | chimes | alarm | none
 ```
 
-## How it fits together
+## Architecture
 
 ```
-Pi (WSL)  --extension-->  pi-notify-show  -->  PowerShell  -->  popup.ps1 (Windows)
-                          (bin/, bash)                          WS_EX_NOACTIVATE window
-
-pi-notify --notify-send-->  bin/notify-send --> popup.ps1 / toast.ps1
-          --paplay------->  bin/paplay       --> SoundPlayer (Windows WAV)
-
-popup buttons --> wsl.exe --> pi-notify-answer --> pi-web API (/api/sessions/.../dialogs/answer)
+Pi (WSL) --extension--> pi-notify-show --> PowerShell --> popup.ps1  (WS_EX_NOACTIVATE window)
+pi-notify --notify-send--> bin/notify-send --> popup.ps1 / toast.ps1
+          --paplay-------> bin/paplay       --> SoundPlayer (Windows WAV)
+popup buttons --> wsl.exe --> pi-notify-answer --> pi-web /api/sessions/<id>/dialogs/answer
 ```
 
-`bin/notify-send` and `bin/paplay` are drop-in replacements on `PATH`, so any
-Pi notification package that shells out to `notify-send`/`paplay` (for example
-`@ethantang1024/pi-notify`) is routed to Windows.
+Nothing is exposed to the model: the extensions register no tools, and the
+approval command only answers a dialog that is already waiting.
 
 ## Configuration
 
-State lives in `~/.local/share/pi-notify/` (override with `PI_NOTIFY_STATE_DIR`):
+State lives in `~/.local/share/pi-notify/` (`PI_NOTIFY_STATE_DIR` overrides it):
 
 | File | Purpose |
 |---|---|
-| `config.env` | generated by `install.sh`: Windows paths, pi-web URL |
+| `config.env` | generated: Windows data dir, PowerShell path, pi-web URL |
 | `visual.conf` | `popup` (default) / `toast` / `both` / `off` |
 | `sound.conf` | Windows path of the WAV to play, or `none` |
 | `filter.conf` | one substring per line; matching notifications are dropped (e.g. `An error occurred`) |
 | `delivery.log` | what was dispatched (time, channel, title, body) |
+| `answer.log` | results of the approval buttons |
+| `bootstrap.log` | what the self-install did |
 
-The popup window is painted by `windows/popup.ps1`; its transparency and size
-live in `%LOCALAPPDATA%\pi-notify\pi-notify.json` next to it:
+The popup's transparency lives next to `popup.ps1` in
+`%LOCALAPPDATA%\pi-notify\pi-notify.json`:
 
 ```json
 { "answerCmd": "…/pi-notify-answer", "baseUrl": "http://127.0.0.1:8504", "opacity": 0.82 }
 ```
 
-`opacity` accepts 0.35 – 1.0 (default `0.82`).
+`opacity` accepts 0.35 – 1.0.
 
-Pi-side settings (in `settings.json` of your agent dir) used by the extensions:
+Pi-side settings (`settings.json` of your agent dir):
 
 ```json
 {
@@ -110,42 +113,46 @@ Pi-side settings (in `settings.json` of your agent dir) used by the extensions:
 { "enabled": true, "maxAttempts": 3, "delaysMs": [5000, 15000, 30000], "message": "続けて" }
 ```
 
-## Notes and limitations
-
-- **Focus awareness**: pi-notify's "stay quiet while you are looking at the
-  terminal" needs a TUI with DECSET 1004. Under pi-web there is no focus signal,
-  so notifications always fire. This package therefore keeps the popup short
-  (6 s) and only approvals sticky.
-- **Toast channel is best effort**: Windows only displays a toast when the
-  sending AUMID is registered. With the default PowerShell AUMID that requires
-  the "Windows PowerShell" Start Menu shortcut; without it, toasts land in the
-  notification history silently. The `popup` channel is the reliable one.
-- **Approval buttons** answer the *oldest matching* pending `confirm`/`select`
-  dialog found through pi-web's status API. If nothing is pending they do nothing.
-- **Sounds** are played by whatever already calls `paplay` (pi-notify does).
-  This package only provides the shim; it does not implement its own audio path.
-
 ## Verifying the approval popup
 
-Run `/notify-approval-test` in pi-web. It opens a plain `ctx.ui.confirm` dialog —
-**nothing is executed** — and the notification should appear with
-`承認` / `却下`. Pressing either button answers that dialog (a line is appended to
-`~/.local/share/pi-notify/answer.log`; the chat shows "承認されました（テスト）" /
-"却下されました（テスト）").
+Run `/notify-approval-test` in pi-web. It opens a plain `ctx.ui.confirm` dialog and
+**executes nothing**. The notification appears with `承認` / `却下`; pressing either
+answers that dialog (`~/.local/share/pi-notify/answer.log`), and the chat reports
+"承認されました（テスト）" / "却下されました（テスト）".
+
+## Security notes
+
+- Writes only under `~/.local/bin`, `~/.local/share/pi-notify` and
+  `%LOCALAPPDATA%\pi-notify`.
+- Runs `powershell.exe` to draw the window and play the WAV; the scripts are in
+  `windows/` and are plain PowerShell 5.1.
+- The approval helper talks to pi-web on `127.0.0.1` only, using the URL from
+  `config.env`.
+
+## Limitations
+
+- **Focus awareness**: pi-notify's "stay quiet while you are looking at the
+  terminal" needs a TUI with DECSET 1004. Under pi-web there is no focus signal, so
+  notifications always fire — hence short popups for completions and sticky ones
+  only for approvals.
+- **Toasts are best effort**: Windows shows a toast only when the sending AUMID is
+  registered; with the default PowerShell AUMID that needs the "Windows PowerShell"
+  Start Menu shortcut. The `popup` channel is the reliable one.
+- **Approvals** answer the matching pending `confirm`/`select` dialog found through
+  pi-web's status API; if nothing is pending the buttons do nothing.
 
 ## Troubleshooting
 
-- **Two popups / duplicate notifications**: another package is also calling
-  `notify-send`. Run `pi-notify-visual set off` so only this package's extension
-  draws the visual notification (sound still comes from that other package).
-- **Nothing appears**: `pi-notify-visual get` → must not be `off`;
-  check `~/.local/share/pi-notify/delivery.log` and
+- **Two popups** — another package also calls `notify-send`. Run
+  `pi-notify-visual set off` so only this package's extension draws the popup.
+- **Nothing appears** — check `pi-notify-visual get` (not `off`),
+  `~/.local/share/pi-notify/delivery.log`, and
   `%LOCALAPPDATA%\pi-notify\popup-error.log`.
-- **Popup opens but stays in the background**: check `stoleFocus` in the log.
-  The window uses `WS_EX_NOACTIVATE`, so it should never take focus.
-- **Clicking the popup opened a new browser tab**: the existing window was not
-  found; the popup logs `activate fallback: launched ...` plus the candidate
-  window list, and caches the handle it last matched in `browser.hwnd`.
+- **Approval buttons do nothing** — read `~/.local/share/pi-notify/answer.log`.
+  A 400 means the session's cwd could not be resolved.
+- **Clicking opened a new tab** — the existing window was not found; the popup logs
+  `activate fallback: launched …` plus the candidate window list and caches the
+  handle it last matched in `browser.hwnd`.
 
 ## Third-party
 

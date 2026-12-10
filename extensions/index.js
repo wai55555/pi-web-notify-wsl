@@ -8,13 +8,87 @@
  * - sounds are handled by pi-notify itself (through the paplay shim), so this
  *   extension never plays audio
  */
-import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { execFile, execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 
 const SHOW =
   process.env.PI_NOTIFY_SHOW || `${os.homedir()}/.local/bin/pi-notify-show`;
+
+// --- self-install -----------------------------------------------------------
+// Everything else in this package is a shell script or a PowerShell helper, so
+// a plain `pi install npm:pi-web-notify-wsl` would load an extension that has
+// nothing to call. On the first session inside WSL we run the bundled
+// install.sh, which is idempotent and only writes under ~/.local/bin and
+// %LOCALAPPDATA%\pi-notify. Set PI_NOTIFY_AUTO_INSTALL=0 to opt out.
+const STATE_DIR =
+  process.env.PI_NOTIFY_STATE_DIR || `${os.homedir()}/.local/share/pi-notify`;
+const BIN_DIR = process.env.PI_NOTIFY_BIN_DIR || `${os.homedir()}/.local/bin`;
+const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+let bootstrapDone = false;
+
+function logBootstrap(line) {
+  try {
+    appendFileSync(`${STATE_DIR}/bootstrap.log`, `${new Date().toISOString()}\t${line}\n`);
+  } catch {
+    /* best-effort */
+  }
+}
+
+function isWsl() {
+  if (process.platform !== "linux") return false;
+  try {
+    return /microsoft/i.test(readFileSync("/proc/version", "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+function missingPieces() {
+  const required = [
+    `${STATE_DIR}/config.env`,
+    ...["notify-send", "paplay", "pi-notify-show", "pi-notify-answer", "pi-notify-sound", "pi-notify-visual"].map(
+      (f) => `${BIN_DIR}/${f}`,
+    ),
+  ];
+  const missing = required.filter((f) => !existsSync(f));
+  try {
+    const conf = readFileSync(`${STATE_DIR}/config.env`, "utf8");
+    const winDir = /PI_NOTIFY_WIN_DIR='([^']+)'/.exec(conf)?.[1];
+    if (!winDir) {
+      missing.push("config.env:PI_NOTIFY_WIN_DIR");
+    } else {
+      const unixDir = execFileSync("wslpath", ["-u", winDir], { encoding: "utf8" }).trim();
+      for (const f of ["popup.ps1", "toast.ps1", "pi-notify.json"]) {
+        if (!existsSync(`${unixDir}/${f}`)) missing.push(`${unixDir}/${f}`);
+      }
+    }
+  } catch {
+    /* wslpath or config unreadable: treat as missing below */
+  }
+  return missing;
+}
+
+function selfInstall() {
+  const script = join(PACKAGE_ROOT, "install.sh");
+  if (!existsSync(script)) return;
+  logBootstrap(`running ${script}`);
+  try {
+    const out = execFileSync("bash", [script], {
+      encoding: "utf8",
+      timeout: 40000,
+      env: { ...process.env, PI_NOTIFY_BIN_DIR: BIN_DIR, PI_NOTIFY_STATE_DIR: STATE_DIR },
+    });
+    logBootstrap(`ok\n${out.trim()}`);
+  } catch (error) {
+    logBootstrap(`failed: ${error?.message ?? error}`);
+  }
+  if (!(process.env.PATH || "").split(":").includes(BIN_DIR)) {
+    logBootstrap(`${BIN_DIR} is not on this process PATH - restart pi so notify-send/paplay resolve`);
+  }
+}
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || `${os.homedir()}/.pi/agent`;
 const DEFAULTS = {
   onComplete: true,
@@ -90,6 +164,17 @@ export default function (pi) {
     const dir = ctx?.cwd ? basename(ctx.cwd) : "";
     return dir ? `Pi (${dir})` : "Pi";
   };
+
+  pi.on("session_start", () => {
+    if (bootstrapDone) return;
+    bootstrapDone = true;
+    if (process.env.PI_NOTIFY_AUTO_INSTALL === "0") return;
+    if (!isWsl()) return;
+    const missing = missingPieces();
+    if (missing.length === 0) return;
+    logBootstrap(`missing ${missing.length} piece(s): ${missing.slice(0, 4).join(", ")}`);
+    selfInstall();
+  });
 
   pi.on("message_end", (event) => {
     const msg = event?.message;
