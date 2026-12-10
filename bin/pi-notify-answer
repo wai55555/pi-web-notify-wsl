@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Answer a pending pi-web extension dialog (from a notification button).
-#   pi-notify-answer <approve|deny> [title-hint | base64(title-hint)]
-# Needs pi-web's local API (PI_NOTIFY_WEB_URL, default http://127.0.0.1:8504).
+#
+#   pi-notify-answer <approve|deny> [hint-b64] [dialog-id] [session-id]
+#
+# Without a dialog id the helper answers only when exactly one pending
+# confirm/select dialog matches the hint. Anything ambiguous is left alone and
+# logged: answering the wrong dialog is worse than answering nothing.
 set -uo pipefail
 
 CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
@@ -11,10 +15,10 @@ STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
 mkdir -p "$STATE_DIR" 2>/dev/null
 LOG="$STATE_DIR/answer.log"
 
-"${PI_NOTIFY_PYTHON:-/usr/bin/python3}" - "${1:-approve}" "${2-}" "${PI_NOTIFY_WEB_URL:-http://127.0.0.1:8504}" <<'PY' 2>&1 | tee -a "$LOG"
-import base64, json, sys, urllib.request
+"${PI_NOTIFY_PYTHON:-/usr/bin/python3}" - "${1:-approve}" "${2-}" "${3-}" "${4-}" "${PI_NOTIFY_WEB_URL:-http://127.0.0.1:8504}" <<'PY' 2>&1 | tee -a "$LOG"
+import base64, json, sys, urllib.error, urllib.request
 
-act, hint, base = sys.argv[1], sys.argv[2], sys.argv[3]
+act, hint, dialog_id, wanted_session, base = sys.argv[1:6]
 if hint:
     try:
         hint = base64.b64decode(hint.encode()).decode("utf-8", "replace")
@@ -34,11 +38,15 @@ def post(url, payload):
         return json.load(r)
 
 
+def fail(message, code=1):
+    print(f"{act}: {message}")
+    raise SystemExit(code)
+
+
 try:
     data = get(f"{base}/api/sessions/statuses")
 except Exception as e:
-    print(f"statuses failed: {e}")
-    raise SystemExit(1)
+    fail(f"statuses failed: {e}")
 
 # The status payload has no cwd, so map session -> cwd from the session board.
 cwd_by_session = {}
@@ -46,45 +54,54 @@ try:
     board = get(f"{base}/api/session-board")
     for listing in board.get("listings", []):
         cwd = listing.get("cwd")
-        for s in listing.get("sessions", []):
+        for entry in listing.get("sessions", []):
             if isinstance(cwd, str) and cwd:
-                cwd_by_session[s.get("id", "")] = cwd
+                cwd_by_session[entry.get("id", "")] = cwd
 except Exception:
     pass
 
-cands = [(st["sessionId"], st.get("cwd") or cwd_by_session.get(st["sessionId"]), d)
-         for st in data.get("statuses", [])
-         for d in (st.get("pendingDialogs") or [])
-         if d.get("kind") in ("confirm", "select")]
+pending = []
+for st in data.get("statuses", []):
+    sid = st.get("sessionId")
+    if wanted_session and sid != wanted_session:
+        continue
+    for d in st.get("pendingDialogs") or []:
+        if d.get("kind") not in ("confirm", "select"):
+            continue
+        pending.append((sid, st.get("cwd") or cwd_by_session.get(sid), d))
 
-if not cands:
-    print("no pending dialog")
-    raise SystemExit(2)
+if dialog_id:
+    chosen = [c for c in pending if c[2].get("dialogId") == dialog_id]
+    if len(chosen) != 1:
+        fail(f"dialog {dialog_id} is no longer pending (matched {len(chosen)})", 2)
+else:
+    if hint:
+        matched = [c for c in pending
+                   if (c[2].get("title") or "").strip() and
+                   ((c[2].get("title") or "").strip() in hint or hint in (c[2].get("title") or "").strip())]
+    else:
+        matched = pending
+    if len(matched) != 1:
+        detail = "; ".join(f"{c[0][:8]}:{(c[2].get('title') or '')[:40]}" for c in pending[:4])
+        fail(f"ambiguous ({len(matched)} match, {len(pending)} pending) - not answering [{detail}]", 3)
+    chosen = matched
 
-pick = None
-if hint:
-    for c in cands:
-        title = (c[2].get("title") or "").strip()
-        if title and (title in hint or hint in title):
-            pick = c
-            break
-pick = pick or cands[-1]
-sid, cwd, dlg = pick
-
-# Never send a null cwd: the daemon rejects the whole request with 400.
+sid, cwd, dlg = chosen[0]
 payload = {"dialogId": dlg["dialogId"], "value": act == "approve"}
 if isinstance(cwd, str) and cwd:
     payload["cwd"] = cwd
 
 try:
     res = post(f"{base}/api/sessions/{sid}/dialogs/answer", payload)
-    print(f"{act}: session={sid[:8]} dialog={dlg['dialogId']} -> {json.dumps(res)[:160]}")
-except Exception as e:
+except urllib.error.HTTPError as e:
     body = ""
     try:
         body = e.read().decode("utf-8", "replace")[:300]
     except Exception:
         pass
-    print(f"answer failed: {e} {body}")
-    raise SystemExit(1)
+    fail(f"answer failed: {e} {body}")
+except Exception as e:
+    fail(f"answer failed: {e}")
+
+print(f"{act}: session={sid[:8]} dialog={dlg['dialogId']} -> {json.dumps(res)[:160]}")
 PY

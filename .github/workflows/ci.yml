@@ -25,11 +25,10 @@ jobs:
 
       - name: shellcheck
         run: |
-          if command -v shellcheck >/dev/null; then
-            shellcheck -S warning -e SC1090,SC1091 install.sh bin/*
-          else
-            echo "shellcheck not installed, skipping"
-          fi
+          # Never skip: install it if the runner image lacks it, then lint.
+          command -v shellcheck >/dev/null || { sudo apt-get update && sudo apt-get install -y shellcheck; }
+          shellcheck --version
+          shellcheck -S warning -e SC1090,SC1091 install.sh bin/*
 
       - name: PowerShell syntax (popup.ps1, toast.ps1)
         shell: pwsh

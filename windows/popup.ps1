@@ -2,6 +2,8 @@
   [Parameter(Mandatory=$true)][string]$MsgFile,
   [int]$Seconds = 6,
   [string]$ActionHintB64 = "",
+  [string]$DialogId = "",
+  [string]$SessionId = "",
   [string]$BaseUrl = "http://127.0.0.1:8504/"
 )
 $ErrorActionPreference = 'Stop'
@@ -141,8 +143,8 @@ public class PiWin32 {
   function SendAnswer([string]$act) {
     try {
       Start-Process -WindowStyle Hidden -FilePath 'C:\Windows\System32\wsl.exe' `
-        -ArgumentList '-e', $answerCmd, $act, $ActionHintB64
-      Log("answer=$act hint='" + $ActionHint + "'")
+        -ArgumentList '-e', $answerCmd, $act, $ActionHintB64, $DialogId, $SessionId
+      Log("answer=$act dialog='" + $DialogId + "' session='" + $SessionId + "' hint='" + $ActionHint + "'")
     } catch {
       Log("answer failed: " + $_.Exception.Message)
     }

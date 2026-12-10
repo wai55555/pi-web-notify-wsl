@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Show a non-activating Windows popup from WSL.
-#   pi-notify-show <title> <body> [seconds] [action-hint]
+#   pi-notify-show <title> <body> [seconds] [action-hint] [dialog-id] [session-id]
 #   seconds: 0 = stay until clicked
 #   action-hint: adds 承認 / 却下 / pi-web buttons (needs pi-web for the answer API)
+#   dialog-id / session-id: pin the buttons to one dialog instead of guessing
 set -uo pipefail
 
 CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
@@ -18,7 +19,7 @@ WIN_DIR_UNIX=$(wslpath -u "$WIN_DIR" 2>/dev/null || echo "$WIN_DIR")
 POPUP="$WIN_DIR_UNIX/popup.ps1"
 [ -f "$POPUP" ] || exit 0
 
-title="${1-}"; body="${2-}"; secs="${3:-6}"; hint="${4-}"
+title="${1-}"; body="${2-}"; secs="${3:-6}"; hint="${4-}"; dialog_id="${5-}"; session_id="${6-}"
 hint_b64=""
 if [ -n "$hint" ]; then hint_b64=$(printf '%s' "$hint" | base64 -w0); fi
 
@@ -30,6 +31,8 @@ printf '%s\tpopup(ext)\t%s\t%s\n' "$(date -Is)" "$title" "$body" >>"$LOG" 2>/dev
 
 args="'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','$(wslpath -w "$POPUP")','-MsgFile','$wmsg','-Seconds','$secs'"
 [ -n "$hint_b64" ] && args="$args,'-ActionHintB64','$hint_b64'"
+[ -n "$dialog_id" ] && args="$args,'-DialogId','$dialog_id'"
+[ -n "$session_id" ] && args="$args,'-SessionId','$session_id'"
 
 "$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
   -NoProfile -NonInteractive -Command \

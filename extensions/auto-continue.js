@@ -7,9 +7,11 @@
  * only covers the case where that retry budget is exhausted: it waits a little,
  * then injects one user message, with a cap so a dead provider cannot loop.
  *
- * Config: <agent dir>/auto-continue.json
+ * Disabled by default: auto-sending a prompt spends tokens without a human
+ * deciding to. Opt in with <agent dir>/auto-continue.json:
  *   { "enabled": true, "maxAttempts": 3, "delaysMs": [5000, 15000, 30000],
  *     "message": "続けて" }
+ * `/auto-continue on` enables it for the current session only.
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import os from "node:os";
@@ -19,7 +21,7 @@ const CONFIG_PATH = `${AGENT_DIR}/auto-continue.json`;
 const LOG_PATH = `${AGENT_DIR}/auto-continue.log`;
 
 const DEFAULTS = {
-  enabled: true,
+  enabled: false,
   maxAttempts: 3,
   delaysMs: [5000, 15000, 30000],
   message: "続けて",

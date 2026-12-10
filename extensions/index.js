@@ -9,7 +9,8 @@
  *   extension never plays audio
  */
 import { execFile, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
@@ -43,6 +44,58 @@ function isWsl() {
     return /microsoft/i.test(readFileSync("/proc/version", "utf8"));
   } catch {
     return false;
+  }
+}
+
+/**
+ * Mirror of stamp_sources() in install.sh: one hash over install.sh, bin/*,
+ * windows/*.ps1 and windows/sounds/*.wav in a fixed order. Comparing it with
+ * the stamp install.sh wrote lets an upgrade redeploy stale shims instead of
+ * only filling in missing files.
+ */
+function packageStamp() {
+  const files = [join(PACKAGE_ROOT, "install.sh")];
+  const push = (dir, filter) => {
+    let names = [];
+    try {
+      names = readdirSync(dir).sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const full = join(dir, name);
+      try {
+        if (!statSync(full).isFile()) continue;
+      } catch {
+        continue;
+      }
+      if (filter && !filter(name)) continue;
+      files.push(full);
+    }
+  };
+  push(join(PACKAGE_ROOT, "bin"));
+  files.push(join(PACKAGE_ROOT, "windows", "popup.ps1"), join(PACKAGE_ROOT, "windows", "toast.ps1"));
+  push(join(PACKAGE_ROOT, "windows", "sounds"), (name) => name.endsWith(".wav"));
+
+  const lines = [];
+  for (const file of files) {
+    let data;
+    try {
+      data = readFileSync(file);
+    } catch {
+      continue;
+    }
+    lines.push(`${createHash("sha256").update(data).digest("hex")}  ${basename(file)}`);
+  }
+  return createHash("sha256").update(`${lines.join("\n")}\n`).digest("hex");
+}
+
+function installedStamp() {
+  try {
+    const conf = readFileSync(`${STATE_DIR}/.install-stamp`, "utf8");
+    return /stamp=([0-9a-f]{64})/.exec(conf)?.[1] ?? "";
+  } catch {
+    return "";
   }
 }
 
@@ -90,6 +143,58 @@ function selfInstall() {
   }
 }
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || `${os.homedir()}/.pi/agent`;
+const WEB_URL = process.env.PI_NOTIFY_WEB_URL || "http://127.0.0.1:8504";
+const UI_LOG = `${STATE_DIR}/ui-prompt.log`;
+
+function logUiPrompt(line) {
+  try {
+    appendFileSync(UI_LOG, `${new Date().toISOString()}\t${line}\n`);
+  } catch {
+    /* best-effort */
+  }
+}
+
+/**
+ * Ask pi-web which dialog this session is currently blocked on.
+ * Returns { sessionId, dialogId } when exactly one confirm/select dialog matches
+ * the prompt title, otherwise the ids we could not pin down (dialogId empty).
+ */
+async function resolvePendingDialog(sessionId, title) {
+  const out = { sessionId: sessionId || "", dialogId: "" };
+  try {
+    const res = await fetch(`${WEB_URL}/api/sessions/statuses`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const targets = [];
+    for (const status of data?.statuses ?? []) {
+      if (sessionId && status?.sessionId !== sessionId) continue;
+      for (const dialog of status?.pendingDialogs ?? []) {
+        if (dialog?.kind !== "confirm" && dialog?.kind !== "select") continue;
+        if (title && (dialog?.title ?? "").trim() && (dialog?.title ?? "").trim() !== title.trim()) continue;
+        targets.push({ sessionId: status?.sessionId ?? "", dialogId: dialog?.dialogId ?? "" });
+      }
+    }
+    if (targets.length === 1 && targets[0].dialogId) {
+      out.dialogId = targets[0].dialogId;
+      out.sessionId = out.sessionId || targets[0].sessionId;
+      logUiPrompt(`resolved dialog ${out.dialogId.slice(0, 8)} for session ${(out.sessionId || "?").slice(0, 8)}`);
+    } else {
+      logUiPrompt(`unresolved: ${targets.length} candidate(s) for title ${JSON.stringify((title ?? "").slice(0, 60))}`);
+    }
+  } catch (error) {
+    logUiPrompt(`resolve failed: ${error?.message ?? error}`);
+  }
+  return out;
+}
+
+function currentSessionId(ctx) {
+  try {
+    return ctx?.sessionManager?.getSessionId?.() ?? "";
+  } catch {
+    return "";
+  }
+}
+
 const DEFAULTS = {
   onComplete: true,
   onQuestion: true,
@@ -143,10 +248,13 @@ function formatDuration(ms) {
 export default function (pi) {
   const state = { turnStart: 0, toolCalls: 0, errored: false, lastReply: "" };
 
-  const show = (title, body, seconds, actionHint) => {
+  const show = (title, body, seconds, actionHint, dialogId, sessionId) => {
     try {
       const args = seconds === undefined ? [title, body] : [title, body, String(seconds)];
       if (actionHint) args.push(actionHint);
+      if (actionHint && (dialogId || sessionId)) {
+        args.push(dialogId || "", sessionId || "");
+      }
       execFile(SHOW, args, () => {});
     } catch {
       /* best-effort */
@@ -170,10 +278,22 @@ export default function (pi) {
     bootstrapDone = true;
     if (process.env.PI_NOTIFY_AUTO_INSTALL === "0") return;
     if (!isWsl()) return;
+
     const missing = missingPieces();
-    if (missing.length === 0) return;
-    logBootstrap(`missing ${missing.length} piece(s): ${missing.slice(0, 4).join(", ")}`);
-    selfInstall();
+    if (missing.length > 0) {
+      logBootstrap(`missing ${missing.length} piece(s): ${missing.slice(0, 4).join(", ")}`);
+      selfInstall();
+      return;
+    }
+
+    // Existing but possibly stale: compare against the package contents so an
+    // upgrade redeploys old shims / popup.ps1 instead of silently keeping them.
+    const expected = packageStamp();
+    const installed = installedStamp();
+    if (expected && expected !== installed) {
+      logBootstrap(`stale install (installed=${installed.slice(0, 8) || "none"} package=${expected.slice(0, 8)})`);
+      selfInstall();
+    }
   });
 
   pi.on("message_end", (event) => {
@@ -203,13 +323,16 @@ export default function (pi) {
   // those stay on screen until clicked; plain questions still auto-hide.
   const APPROVAL = /承認|許可|approve|permission|confirm|実行して|push|merge|force/i;
 
-  pi.on("ui_prompt_start", (event, ctx) => {
+  pi.on("ui_prompt_start", async (event, ctx) => {
     if (readConfig().onQuestion === false) return;
     const what = typeof event?.title === "string" && event.title ? event.title : "waiting for your input";
     const sticky = event?.kind === "confirm" || APPROVAL.test(what);
     if (sticky) {
       // Sticky + answerable straight from the notification (承認 / 却下 / pi-web).
-      show(titleFor(ctx), `承認待ち: ${excerpt(what, 90)}`, 0, what);
+      // Pin the buttons to this dialog when pi-web can tell us which one it is;
+      // the popup then never has to guess by title.
+      const pending = await resolvePendingDialog(currentSessionId(ctx), what);
+      show(titleFor(ctx), `承認待ち: ${excerpt(what, 90)}`, 0, what, pending.dialogId, pending.sessionId);
       return;
     }
     show(titleFor(ctx), `Question: ${what}`);

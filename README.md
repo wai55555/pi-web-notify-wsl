@@ -24,7 +24,7 @@ answer them, and the answer goes straight back to pi-web's dialog.
 | **Sticky approvals** with `承認` / `却下` buttons, answered via pi-web's dialog API | Windows + WSL shim | **yes** |
 | Clicking the popup focuses the existing pi-web window (keeps fullscreen, no new tab) | Windows | yes |
 | Sounds played from Windows WAVs, switchable presets | WSL shim | no |
-| Auto-resend `続けて` when a provider keeps failing (`UND_ERR_SOCKET`, …) | Pi extension | no |
+| Auto-resend `続けて` when a provider keeps failing (`UND_ERR_SOCKET`, …) — **off by default** | Pi extension | no |
 
 `bin/notify-send` and `bin/paplay` are drop-in replacements on `PATH`, so any Pi
 notification package that shells out to them (for example
@@ -107,11 +107,15 @@ Pi-side settings (`settings.json` of your agent dir):
 }
 ```
 
-`auto-continue` reads `<agent dir>/auto-continue.json`:
+`auto-continue` is **disabled by default** — resending a prompt spends tokens
+without a human deciding to. Enable it per agent with
+`<agent dir>/auto-continue.json`:
 
 ```json
 { "enabled": true, "maxAttempts": 3, "delaysMs": [5000, 15000, 30000], "message": "続けて" }
 ```
+
+or for the current session only with `/auto-continue on` (state, not persisted).
 
 ## Verifying the approval popup
 
@@ -120,14 +124,52 @@ Run `/notify-approval-test` in pi-web. It opens a plain `ctx.ui.confirm` dialog 
 answers that dialog (`~/.local/share/pi-notify/answer.log`), and the chat reports
 "承認されました（テスト）" / "却下されました（テスト）".
 
+At `ui_prompt_start` the extension asks pi-web which dialog this session is
+blocked on and embeds that `dialogId` (plus the session id) in the popup, so the
+buttons answer that exact dialog. If it cannot pin one down, the popup still
+shows but the helper refuses to guess: the attempt is logged and nothing is
+answered (`~/.local/share/pi-notify/ui-prompt.log`).
+
 ## Security notes
 
-- Writes only under `~/.local/bin`, `~/.local/share/pi-notify` and
+- **Writes** only under `~/.local/bin`, `~/.local/share/pi-notify` and
   `%LOCALAPPDATA%\pi-notify`.
-- Runs `powershell.exe` to draw the window and play the WAV; the scripts are in
-  `windows/` and are plain PowerShell 5.1.
-- The approval helper talks to pi-web on `127.0.0.1` only, using the URL from
-  `config.env`.
+- **PATH edits**: `install.sh` appends a marked block to `~/.profile` **and**
+  `~/.bashrc` that puts `~/.local/bin`, `/mnt/c/Windows/System32` and the
+  PowerShell directory on `PATH` (idempotent, removable — the block starts with
+  `# --- pi-web-notify-wsl PATH ---`). Shells that were already running do not
+  pick it up; restart Pi afterwards.
+- **Shim scope**: `bin/notify-send` and `bin/paplay` *shadow* the real binaries
+  for **every process of this user**, not just Pi, once `~/.local/bin` precedes
+  `/usr/bin` in `PATH`. If you rely on libnotify or PulseAudio elsewhere, move
+  those shims out of `PATH` (or reorder it) before enabling them.
+- **PowerShell**: every notification spawns `powershell.exe` once to draw the
+  window (and once to play a WAV). The scripts are plain PowerShell 5.1, no
+  modules or network access.
+- **Network**: the approval helper talks only to `127.0.0.1` (pi-web), using the
+  URL from `config.env`.
+- **Fail-closed approvals**: the buttons only answer when exactly one pending
+  dialog matches. If the dialog is gone or ambiguous nothing is answered and the
+  reason is written to `answer.log`.
+
+## Uninstall
+
+```bash
+# 1. drop the PATH block
+sed -i '/# --- pi-web-notify-wsl PATH ---/,/^export PATH$/d' ~/.profile ~/.bashrc   # or edit by hand
+
+# 2. remove the shims and state
+rm -f ~/.local/bin/{notify-send,paplay,pi-notify-show,pi-notify-answer,pi-notify-sound,pi-notify-visual}
+rm -rf ~/.local/share/pi-notify
+
+# 3. remove the Windows helpers (from WSL)
+rm -rf "$(wslpath -u "$(cmd.exe /c 'echo %LOCALAPPDATA%' | tr -d '\r')")/pi-notify"
+
+# 4. uninstall the package and reload Pi
+pi remove pi-web-notify-wsl   # or delete the entry from settings.json "packages"
+```
+
+Restore `notify-send` / `paplay` visibility afterwards by restarting your shell.
 
 ## Limitations
 

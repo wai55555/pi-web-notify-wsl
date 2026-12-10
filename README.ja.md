@@ -19,7 +19,7 @@
 | **承認は消えない**（`承認` / `却下` ボタン付き、クリックまで残る） | Windows + WSL shim | **はい** |
 | 通知クリックで pi-web ウィンドウを前面化（フルスクリーン維持） | Windows | はい |
 | Windows の WAV で効果音（プリセット切替） | WSL shim | いいえ |
-| 通信断で再試行を使い切ったら自動で「続けて」 | Pi 拡張 | いいえ |
+| 通信断で再試行を使い切ったら自動で「続けて」（**既定 OFF**） | Pi 拡張 | いいえ |
 
 作った理由: WSL 上の Pi は Windows 通知を直接出せず、数秒で消えるトーストは
 **承認ダイアログを見落とす**原因になります。このパッケージは Windows の通知基盤に
@@ -97,11 +97,14 @@ Pi 側の設定例:
 }
 ```
 
-`auto-continue` は `<agent dir>/auto-continue.json` を読みます:
+`auto-continue` は**既定で無効**です（人の判断なしにプロンプトを送るとトークンを消費するため）。
+使う場合は `<agent dir>/auto-continue.json` で有効化します:
 
 ```json
 { "enabled": true, "maxAttempts": 3, "delaysMs": [5000, 15000, 30000], "message": "続けて" }
 ```
+
+現在のセッションだけなら `/auto-continue on`（保存はされません）。
 
 ## 制限
 
@@ -133,6 +136,35 @@ pi-web で `/notify-approval-test` を実行すると、`ctx.ui.confirm` のダ�
 - **クリックで新規タブが開く**: 既存ウィンドウを見つけられていません。
   `activate fallback: launched ...` と候補一覧がログに残り、最後に一致した HWND は `browser.hwnd` にキャッシュされます。
 - **ポップアップが前面に出ない**: ログの `stoleFocus` を確認（`WS_EX_NOACTIVATE` なので奪わない設計です）。
+
+## アンインストール
+
+```bash
+# 1. PATH ブロックを削除（目印: # --- pi-web-notify-wsl PATH ---）
+sed -i '/# --- pi-web-notify-wsl PATH ---/,/^export PATH$/d' ~/.profile ~/.bashrc
+
+# 2. shim と状態を削除
+rm -f ~/.local/bin/{notify-send,paplay,pi-notify-show,pi-notify-answer,pi-notify-sound,pi-notify-visual}
+rm -rf ~/.local/share/pi-notify
+
+# 3. Windows 側ヘルパーを削除
+rm -rf "$(wslpath -u "$(cmd.exe /c 'echo %LOCALAPPDATA%' | tr -d '\r')")/pi-notify"
+
+# 4. パッケージを外して reload
+pi remove pi-web-notify-wsl
+```
+
+## 注意（影響範囲）
+
+- `install.sh` は `~/.profile` と `~/.bashrc` に **PATH 追記ブロック**を入れます
+  （`~/.local/bin`、`/mnt/c/Windows/System32`、PowerShell のディレクトリ）。
+  冪等で、上記の目印ごと削除すれば元に戻ります。既に起動中のシェルには反映されないため、
+  反映には Pi の再起動が必要です。
+- `bin/notify-send` / `bin/paplay` は **ユーザーの全プロセス**で本物のバイナリを隠します
+  （`~/.local/bin` が `/usr/bin` より前にある場合）。libnotify や PulseAudio を他の用途で
+  使っているなら、shim を PATH から外すか順序を変えてください。
+- 承認ボタンは**一致する保留ダイアログがちょうど1件のときだけ**回答します。
+  曖昧・消滅時は何もせず `answer.log` に理由を残します（誤爆防止）。
 
 ## ライセンス
 
