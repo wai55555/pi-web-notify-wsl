@@ -49,16 +49,27 @@ except Exception as e:
     fail(f"statuses failed: {e}")
 
 # The status payload has no cwd, so map session -> cwd from the session board.
+# IMPORTANT: use the entry's OWN cwd, not the listing's workspace path - a
+# session started in a subdirectory has a different cwd, and pi-web resolves
+# the session file by exact cwd match, so a workspace path 404s.
 cwd_by_session = {}
 try:
     board = get(f"{base}/api/session-board")
     for listing in board.get("listings", []):
-        cwd = listing.get("cwd")
+        listing_cwd = listing.get("cwd")
         for entry in listing.get("sessions", []):
-            if isinstance(cwd, str) and cwd:
-                cwd_by_session[entry.get("id", "")] = cwd
+            own = entry.get("cwd") if isinstance(entry.get("cwd"), str) and entry.get("cwd") else None
+            cwd_by_session[entry.get("id", "")] = own or (listing_cwd if isinstance(listing_cwd, str) else "")
 except Exception:
     pass
+
+
+def locate_cwd(session_id):
+    """Ask the daemon where a session lives (works even when the board lacks it)."""
+    try:
+        return get(f"{base}/api/sessions/{session_id}/locate?cwd=/mnt/c/github").get("cwd")
+    except Exception:
+        return None
 
 pending = []
 for st in data.get("statuses", []):
@@ -92,6 +103,18 @@ if isinstance(cwd, str) and cwd:
     payload["cwd"] = cwd
 
 try:
+    res = post(f"{base}/api/sessions/{sid}/dialogs/answer", payload)
+except urllib.error.HTTPError as e:
+    if e.code != 404:
+        raise
+    # Not found under that cwd: ask the daemon where it lives and retry once
+    # (also covers fork/subsession ids the board cannot map).
+    real_cwd = locate_cwd(sid)
+    if not real_cwd or real_cwd == cwd:
+        print(f"{act}: answer failed: {e} (locate={real_cwd!r})")
+        raise SystemExit(1)
+    payload = {"dialogId": dlg["dialogId"], "value": act == "approve", "cwd": real_cwd}
+    print(f"{act}: cwd {cwd!r} -> {real_cwd!r}, retrying")
     res = post(f"{base}/api/sessions/{sid}/dialogs/answer", payload)
 except urllib.error.HTTPError as e:
     body = ""

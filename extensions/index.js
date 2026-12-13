@@ -159,9 +159,23 @@ function logUiPrompt(line) {
  * Returns { sessionId, dialogId } when exactly one confirm/select dialog matches
  * the prompt title, otherwise the ids we could not pin down (dialogId empty).
  */
-async function resolvePendingDialog(sessionId, title) {
+async function resolvePendingDialog(sessionId, title, attempts = 3) {
   const out = { sessionId: sessionId || "", dialogId: "" };
-  try {
+  let lastError = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 300));
+    try {
+      const resolved = await tryResolvePendingDialog(sessionId, title, out);
+      if (resolved) return out;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastError) logUiPrompt(`resolve failed: ${lastError?.message ?? lastError}`);
+  return out;
+}
+
+async function tryResolvePendingDialog(sessionId, title, out) {
     const res = await fetch(`${WEB_URL}/api/sessions/statuses`, { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -178,13 +192,10 @@ async function resolvePendingDialog(sessionId, title) {
       out.dialogId = targets[0].dialogId;
       out.sessionId = out.sessionId || targets[0].sessionId;
       logUiPrompt(`resolved dialog ${out.dialogId.slice(0, 8)} for session ${(out.sessionId || "?").slice(0, 8)}`);
-    } else {
-      logUiPrompt(`unresolved: ${targets.length} candidate(s) for title ${JSON.stringify((title ?? "").slice(0, 60))}`);
+      return true;
     }
-  } catch (error) {
-    logUiPrompt(`resolve failed: ${error?.message ?? error}`);
-  }
-  return out;
+    logUiPrompt(`unresolved: ${targets.length} candidate(s) for title ${JSON.stringify((title ?? "").slice(0, 60))}`);
+    return false;
 }
 
 function currentSessionId(ctx) {
