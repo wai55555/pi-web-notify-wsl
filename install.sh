@@ -17,6 +17,11 @@ command -v powershell.exe >/dev/null 2>&1 || [ -x /mnt/c/Windows/System32/Window
   || die "powershell.exe not reachable (is Windows interop enabled?)"
 
 # --- Windows data dir -----------------------------------------------------
+# Windows interop (cmd.exe / powershell.exe) needs a cwd that can be
+# translated to a Windows path. When Windows' \\wsl.localhost share is not
+# reachable, the launch fails with "Invalid argument" and the caller's cwd
+# may be on the Linux filesystem (pi-web's session daemon runs from $HOME).
+cd "$(wslpath -u 'C:\' 2>/dev/null || echo /mnt/c)" 2>/dev/null || true
 WIN_LOCALAPPDATA_WIN="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
 [ -n "$WIN_LOCALAPPDATA_WIN" ] || die "could not read %LOCALAPPDATA% from Windows"
 WIN_DIR_WIN="${PI_NOTIFY_WIN_DIR_WIN:-$WIN_LOCALAPPDATA_WIN\\pi-notify}"

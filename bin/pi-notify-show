@@ -18,6 +18,12 @@ mkdir -p "$STATE_DIR" 2>/dev/null
 WIN_DIR_UNIX=$(wslpath -u "$WIN_DIR" 2>/dev/null || echo "$WIN_DIR")
 POPUP="$WIN_DIR_UNIX/popup.ps1"
 [ -f "$POPUP" ] || exit 0
+# WSL interop (powershell.exe) needs a cwd that can be translated to a
+# Windows path. When Windows' \\wsl.localhost share is unreachable the
+# launch fails with "Invalid argument", and the caller's cwd may be on the
+# Linux filesystem (the pi-web session daemon runs from $HOME), so switch
+# to the Windows data dir first. Everything below uses absolute paths.
+cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
 
 title="${1-}"; body="${2-}"; secs="${3:-6}"; hint="${4-}"; dialog_id="${5-}"; session_id="${6-}"
 hint_b64=""

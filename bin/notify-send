@@ -21,6 +21,11 @@ MSGDIR="$WIN_DIR_UNIX/msg"
 POPUP="$WIN_DIR_UNIX/popup.ps1"
 TOAST="$WIN_DIR_UNIX/toast.ps1"
 [ -f "$POPUP" ] || POPUP="$WIN_DIR_UNIX/popup.ps1"
+# WSL interop (powershell.exe) needs a cwd that can be translated to a
+# Windows path; when \\wsl.localhost is unreachable the launch fails with
+# "Invalid argument". Callers may run from $HOME (pi-web session daemon), so
+# switch to the Windows data dir first. Everything below uses absolute paths.
+cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
 
 mode=popup
 [ -r "$VCONF" ] && mode=$(sed -n '1p' "$VCONF")
