@@ -42,11 +42,27 @@ def fail(message, code=1):
     print(f"{act}: {message}")
     raise SystemExit(code)
 
+def _unexpected(exc_type, exc, tb):
+    print(f"{act}: unexpected error: {exc_type.__name__}: {exc}")
+
+sys.excepthook = _unexpected
+
+def as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+def as_list(value):
+    return value if isinstance(value, list) else []
+
+def title_text(value):
+    return value.strip() if isinstance(value, str) else ""
+
 
 try:
     data = get(f"{base}/api/sessions/statuses")
 except Exception as e:
     fail(f"statuses failed: {e}")
+if not isinstance(data, dict):
+    fail("statuses failed: unexpected response shape")
 
 # The status payload has no cwd, so map session -> cwd from the session board.
 # IMPORTANT: use the entry's OWN cwd, not the listing's workspace path - a
@@ -55,16 +71,23 @@ except Exception as e:
 cwd_by_session = {}
 own_cwd = set()
 try:
-    board = get(f"{base}/api/session-board")
-    for listing in board.get("listings", []):
+    board = as_dict(get(f"{base}/api/session-board"))
+    for listing in as_list(board.get("listings")):
+        listing = as_dict(listing)
         listing_cwd = listing.get("cwd")
-        for entry in listing.get("sessions", []):
-            sid_entry = entry.get("id", "")
+        for entry in as_list(listing.get("sessions")):
+            entry = as_dict(entry)
+            sid_entry = entry.get("id") if isinstance(entry.get("id"), str) else ""
+            if not sid_entry:
+                continue
             own = entry.get("cwd") if isinstance(entry.get("cwd"), str) and entry.get("cwd") else None
             if own:
-                # An entry's own cwd always wins, wherever it appears.
-                cwd_by_session[sid_entry] = own
-                own_cwd.add(sid_entry)
+                # An entry's own cwd wins over any listing fallback; the first
+                # own cwd seen is kept so a conflicting later listing cannot
+                # flip it back and forth nondeterministically.
+                if sid_entry not in own_cwd:
+                    cwd_by_session[sid_entry] = own
+                    own_cwd.add(sid_entry)
                 continue
             fallback = listing_cwd if isinstance(listing_cwd, str) and listing_cwd else ""
             # Fall back to the listing's workspace path only when nothing else
@@ -95,28 +118,45 @@ def error_body(e):
         return ""
 
 pending = []
-for st in data.get("statuses", []):
-    sid = st.get("sessionId")
+for st in as_list(data.get("statuses")):
+    st = as_dict(st)
+    sid = st.get("sessionId") if isinstance(st.get("sessionId"), str) else ""
+    if not sid:
+        continue
     if wanted_session and sid != wanted_session:
         continue
-    for d in st.get("pendingDialogs") or []:
+    st_cwd = st.get("cwd") if isinstance(st.get("cwd"), str) and st.get("cwd") else cwd_by_session.get(sid)
+    for d in as_list(st.get("pendingDialogs")):
+        d = as_dict(d)
         if d.get("kind") not in ("confirm", "select"):
             continue
-        pending.append((sid, st.get("cwd") or cwd_by_session.get(sid), d))
+        dlg_key = d.get("dialogId")
+        if not isinstance(dlg_key, str) or not dlg_key:
+            continue
+        pending.append((sid, st_cwd, d))
 
 if dialog_id:
     chosen = [c for c in pending if c[2].get("dialogId") == dialog_id]
     if len(chosen) != 1:
         fail(f"dialog {dialog_id} is no longer pending (matched {len(chosen)})", 2)
 else:
-    if hint:
-        matched = [c for c in pending
-                   if (c[2].get("title") or "").strip() and
-                   ((c[2].get("title") or "").strip() in hint or hint in (c[2].get("title") or "").strip())]
+    hint_text = title_text(hint)
+    if hint_text:
+        # Across sessions (no session id was pinned) only an exact title match
+        # counts, so a partial match after the real dialog is gone cannot
+        # approve a different one; a dialog with no title never matches.
+        exact_only = not wanted_session
+        matched = []
+        for c in pending:
+            c_title = title_text(c[2].get("title"))
+            if not c_title:
+                continue
+            if c_title == hint_text or (not exact_only and (c_title in hint_text or hint_text in c_title)):
+                matched.append(c)
     else:
         matched = pending
     if len(matched) != 1:
-        detail = "; ".join(f"{c[0][:8]}:{(c[2].get('title') or '')[:40]}" for c in pending[:4])
+        detail = "; ".join(f"{c[0][:8]}:{title_text(c[2].get('title'))[:40]}" for c in pending[:4])
         fail(f"ambiguous ({len(matched)} match, {len(pending)} pending) - not answering [{detail}]", 3)
     chosen = matched
 

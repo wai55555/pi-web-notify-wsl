@@ -21,7 +21,8 @@ POPUP="$WIN_DIR_UNIX/popup.ps1"
 # Resolve paths before any subshell changes directory, so relative overrides
 # (PI_NOTIFY_WIN_DIR, PI_NOTIFY_PWSH, ...) are read against the caller's cwd.
 PWSH_UNIX=$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)
-POPUP_WIN=$(wslpath -w "$POPUP")
+PWSH_WIN=$(wslpath -w "$PWSH_UNIX" 2>/dev/null || echo "$PWSH")
+POPUP_WIN=$(wslpath -w "$POPUP" 2>/dev/null || echo "$POPUP")
 
 title="${1-}"; body="${2-}"; secs="${3:-6}"; hint="${4-}"; dialog_id="${5-}"; session_id="${6-}"
 hint_b64=""
@@ -48,6 +49,6 @@ args="'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','$POPUP
   cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
   "$PWSH_UNIX" \
     -NoProfile -NonInteractive -Command \
-    "Start-Process -FilePath '$PWSH' -WindowStyle Hidden -ArgumentList $args" >/dev/null 2>&1
+    "Start-Process -FilePath '$PWSH_WIN' -WindowStyle Hidden -ArgumentList $args" >/dev/null 2>&1
 ) &
 exit 0

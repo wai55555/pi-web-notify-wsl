@@ -163,15 +163,16 @@ function logUiPrompt(line) {
  *
  * Retrying only absorbs a dialog that registers a moment late: a scoped lookup
  * that saw zero candidates may be retried. A dialog is pinned only when a
- * lookup actually observed exactly one candidate - never after two or more
- * were seen, never on an unscoped (cross-session) match, and never after a
- * failed lookup, because an error hides how many candidates exist and
- * answering the wrong dialog can run something irreversible.
+ * lookup actually observed exactly one candidate while scoped to this session
+ * - never after two or more were seen, never on an unscoped (cross-session)
+ * match, and never after a failed lookup, because an error hides how many
+ * candidates exist and answering the wrong dialog can run something
+ * irreversible.
  */
 async function resolvePendingDialog(sessionId, title, attempts = 3) {
   const out = { sessionId: sessionId || "", dialogId: "" };
-  // Without a session id the match spans every session, so a later single
-  // candidate may be another session's dialog: no retry there.
+  // Without a session id the match spans every session, so a single candidate
+  // could belong to another session: never pin, and never retry.
   const scoped = Boolean(out.sessionId);
   let count = 0;
   let lastError = null;
@@ -187,9 +188,8 @@ async function resolvePendingDialog(sessionId, title, attempts = 3) {
     }
     lastError = null;
     count = targets.length;
-    if (count === 1 && targets[0].dialogId) {
+    if (scoped && count === 1 && targets[0].dialogId) {
       out.dialogId = targets[0].dialogId;
-      out.sessionId = out.sessionId || targets[0].sessionId;
       logUiPrompt(`resolved dialog ${out.dialogId.slice(0, 8)} for session ${(out.sessionId || "?").slice(0, 8)}`);
       return out;
     }
@@ -212,13 +212,19 @@ async function matchingDialogs(sessionId, title) {
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
+  const wanted = typeof title === "string" ? title.trim() : "";
   const targets = [];
-  for (const status of data?.statuses ?? []) {
+  for (const status of Array.isArray(data?.statuses) ? data.statuses : []) {
     if (sessionId && status?.sessionId !== sessionId) continue;
-    for (const dialog of status?.pendingDialogs ?? []) {
+    for (const dialog of Array.isArray(status?.pendingDialogs) ? status.pendingDialogs : []) {
       if (dialog?.kind !== "confirm" && dialog?.kind !== "select") continue;
-      if (title && (dialog?.title ?? "").trim() && (dialog?.title ?? "").trim() !== title.trim()) continue;
-      targets.push({ sessionId: status?.sessionId ?? "", dialogId: dialog?.dialogId ?? "" });
+      const dlgTitle = typeof dialog?.title === "string" ? dialog.title.trim() : "";
+      // A dialog without a title never matches a titled prompt.
+      if (wanted && dlgTitle !== wanted) continue;
+      targets.push({
+        sessionId: typeof status?.sessionId === "string" ? status.sessionId : "",
+        dialogId: typeof dialog?.dialogId === "string" ? dialog.dialogId : "",
+      });
     }
   }
   return targets;

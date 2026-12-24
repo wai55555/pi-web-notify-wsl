@@ -28,7 +28,7 @@ command -v powershell.exe >/dev/null 2>&1 || [ -x /mnt/c/Windows/System32/Window
 # The switch happens in a subshell, so relative overrides (PI_NOTIFY_BIN_DIR,
 # PI_NOTIFY_STATE_DIR, ...) still resolve from the caller's cwd.
 WIN_VISIBLE_DIR="$(wslpath -u 'C:\' 2>/dev/null || echo /mnt/c)"
-PROBE_ERR="$(mktemp 2>/dev/null || echo /dev/null)"
+PROBE_ERR="$(abs_path "$(mktemp 2>/dev/null || echo /dev/null)")"
 WIN_LOCALAPPDATA_WIN="$(
   if cd "$WIN_VISIBLE_DIR" 2>/dev/null || cd /mnt/c 2>/dev/null; then
     cmd.exe /c 'echo %LOCALAPPDATA%' 2>"$PROBE_ERR" | tr -d '\r' || true
@@ -37,7 +37,9 @@ WIN_LOCALAPPDATA_WIN="$(
   fi
 )"
 if [ -z "$WIN_LOCALAPPDATA_WIN" ]; then
-  reason="$(tr -d '\r' < "$PROBE_ERR" 2>/dev/null | head -2 | tr '\n' ' ')"
+  # Read the probe stderr without an early-exit consumer (head/SIGPIPE under
+  # pipefail would abort the script before this diagnostic is printed).
+  reason="$(sed -n '1,2p' "$PROBE_ERR" 2>/dev/null | tr -d '\r' | tr '\n' ' ' || true)"
   [ "$PROBE_ERR" != /dev/null ] && rm -f "$PROBE_ERR"
   die "could not read %LOCALAPPDATA% from Windows${reason:+: $reason} (check Windows interop: 'cd /mnt/c && cmd.exe /c echo %LOCALAPPDATA%')"
 fi
@@ -49,7 +51,8 @@ case "$WIN_DIR_WIN" in
   [A-Za-z]:\\*|[A-Za-z]:/*|\\\\*) ;;
   *) die "Windows data dir must be an absolute Windows path (got: $WIN_DIR_WIN)" ;;
 esac
-WIN_DIR="$(wslpath -u "$WIN_DIR_WIN")"
+WIN_DIR="$(wslpath -u "$WIN_DIR_WIN" 2>/dev/null)" \
+  || die "could not translate the Windows data dir to a WSL path: $WIN_DIR_WIN (wslpath -u failed)"
 mkdir -p "$WIN_DIR/sounds" "$STATE_DIR" "$BIN_DIR"
 
 # --- Windows side ---------------------------------------------------------

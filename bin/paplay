@@ -37,10 +37,14 @@ WAV="${PI_NOTIFY_WAV:-}"
 [ -n "$WAV" ] || WAV="$DEFAULT_WAV"
 case "$WAV" in none|off|mute) exit 0 ;; esac
 # The launch below runs from the Windows data dir, so a relative WAV has to be
-# pinned to the caller's cwd now; otherwise it would resolve from that other
-# directory and play nothing.
+# pinned before that directory change; otherwise it would resolve from that
+# other directory and play nothing.
 case "$WAV" in
-  [A-Za-z]:\\*|[A-Za-z]:/*|\\\\*) ;;
+  [A-Za-z]:[\\/]*|\\\\*) ;;                       # absolute Windows path
+  [A-Za-z]:*)                                     # drive-relative (C:foo.wav)
+    printf '%s\t[sound] skipped (drive-relative wav: %s)\n' "$(date -Is)" "$WAV" >>"$LOG" 2>/dev/null
+    exit 0 ;;
+  /*) WAV="$(wslpath -w "$WAV" 2>/dev/null || echo "$WAV")" ;;
   *) WAV="$(wslpath -w "$PWD/$WAV" 2>/dev/null || echo "$WAV")" ;;
 esac
 
