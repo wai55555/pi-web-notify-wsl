@@ -64,6 +64,9 @@ jobs:
             }
           '
 
+      - name: Approval answer helper (fail-closed without a pinned session)
+        run: python3 tests/test_answer_helper.py
+
       - name: package.json sanity
         run: |
           node -e '
