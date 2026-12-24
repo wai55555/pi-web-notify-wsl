@@ -10,13 +10,12 @@ CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
 # WSL interop (powershell.exe) needs a cwd that can be translated to a
 # Windows path; when \\wsl.localhost is unreachable the launch fails with
 # "Invalid argument". Callers may run from $HOME (pi-web session daemon), so
-# switch to the Windows data dir first. Everything below uses absolute paths.
-if [ -n "${PI_NOTIFY_WIN_DIR:-}" ]; then
-  cd "$(wslpath -u "$PI_NOTIFY_WIN_DIR" 2>/dev/null || echo "$PI_NOTIFY_WIN_DIR")" 2>/dev/null \
-    || cd /mnt/c 2>/dev/null || true
-else
-  cd /mnt/c 2>/dev/null || true
-fi
+# the launch below switches to the Windows data dir inside a subshell, keeping
+# relative overrides (PI_NOTIFY_STATE_DIR, PI_NOTIFY_WAV, ...) resolved from
+# the caller's cwd.
+WIN_DIR_UNIX=""
+[ -n "${PI_NOTIFY_WIN_DIR:-}" ] \
+  && WIN_DIR_UNIX=$(wslpath -u "$PI_NOTIFY_WIN_DIR" 2>/dev/null || echo "$PI_NOTIFY_WIN_DIR")
 STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
 LOG="$STATE_DIR/delivery.log"
 SOUND_CONF="$STATE_DIR/sound.conf"
@@ -42,7 +41,10 @@ case "$WAV" in none|off|mute) exit 0 ;; esac
 start=$(date +%s%3N)
 printf '%s\t[sound] start wav=%s\n' "$(date -Is)" "$WAV" >>"$LOG" 2>/dev/null
 rc=0
-timeout 4 "$PWSH_UNIX" -NoProfile -NonInteractive -WindowStyle Hidden -Command \
-  "(New-Object System.Media.SoundPlayer '$WAV').PlaySync()" >/dev/null 2>&1 || rc=$?
+(
+  cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
+  timeout 4 "$PWSH_UNIX" -NoProfile -NonInteractive -WindowStyle Hidden -Command \
+    "(New-Object System.Media.SoundPlayer '$WAV').PlaySync()" >/dev/null 2>&1
+) || rc=$?
 printf '%s\t[sound] done rc=%s ms=%s\n' "$(date -Is)" "$rc" "$(( $(date +%s%3N) - start ))" >>"$LOG" 2>/dev/null
 exit 0

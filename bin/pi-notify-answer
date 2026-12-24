@@ -16,7 +16,7 @@ mkdir -p "$STATE_DIR" 2>/dev/null
 LOG="$STATE_DIR/answer.log"
 
 "${PI_NOTIFY_PYTHON:-/usr/bin/python3}" - "${1:-approve}" "${2-}" "${3-}" "${4-}" "${PI_NOTIFY_WEB_URL:-http://127.0.0.1:8504}" <<'PY' 2>&1 | tee -a "$LOG"
-import base64, json, sys, urllib.error, urllib.request
+import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
 
 act, hint, dialog_id, wanted_session, base = sys.argv[1:6]
 if hint:
@@ -59,17 +59,33 @@ try:
         listing_cwd = listing.get("cwd")
         for entry in listing.get("sessions", []):
             own = entry.get("cwd") if isinstance(entry.get("cwd"), str) and entry.get("cwd") else None
-            cwd_by_session[entry.get("id", "")] = own or (listing_cwd if isinstance(listing_cwd, str) else "")
+            resolved = own or (listing_cwd if isinstance(listing_cwd, str) else "")
+            # Skip empty: a later entry without a cwd must not erase a cwd
+            # already learned for the same session.
+            if resolved:
+                cwd_by_session[entry.get("id", "")] = resolved
 except Exception:
     pass
 
 
-def locate_cwd(session_id):
-    """Ask the daemon where a session lives (works even when the board lacks it)."""
+def locate_cwd(session_id, start_dir):
+    """Ask the daemon where a session lives (works even when the board lacks it).
+
+    pi-web requires the cwd query parameter but only uses it as the directory it
+    scans first before it walks the whole session store, so the session's own cwd
+    is a sensible start dir and the home directory serves when that is unknown.
+    """
     try:
-        return get(f"{base}/api/sessions/{session_id}/locate?cwd=/mnt/c/github").get("cwd")
+        query = urllib.parse.urlencode({"cwd": start_dir or os.path.expanduser("~")})
+        return get(f"{base}/api/sessions/{session_id}/locate?{query}").get("cwd")
     except Exception:
         return None
+
+def error_body(e):
+    try:
+        return e.read().decode("utf-8", "replace")[:300]
+    except Exception:
+        return ""
 
 pending = []
 for st in data.get("statuses", []):
@@ -105,24 +121,22 @@ if isinstance(cwd, str) and cwd:
 try:
     res = post(f"{base}/api/sessions/{sid}/dialogs/answer", payload)
 except urllib.error.HTTPError as e:
+    body = error_body(e)
     if e.code != 404:
-        raise
+        fail(f"answer failed: {e} {body}")
     # Not found under that cwd: ask the daemon where it lives and retry once
     # (also covers fork/subsession ids the board cannot map).
-    real_cwd = locate_cwd(sid)
-    if not real_cwd or real_cwd == cwd:
-        print(f"{act}: answer failed: {e} (locate={real_cwd!r})")
-        raise SystemExit(1)
-    payload = {"dialogId": dlg["dialogId"], "value": act == "approve", "cwd": real_cwd}
+    real_cwd = locate_cwd(sid, cwd if isinstance(cwd, str) else "")
+    if not isinstance(real_cwd, str) or not real_cwd or real_cwd == cwd:
+        fail(f"answer failed: {e} {body} (locate={real_cwd!r})")
     print(f"{act}: cwd {cwd!r} -> {real_cwd!r}, retrying")
-    res = post(f"{base}/api/sessions/{sid}/dialogs/answer", payload)
-except urllib.error.HTTPError as e:
-    body = ""
+    retry = {"dialogId": dlg["dialogId"], "value": act == "approve", "cwd": real_cwd}
     try:
-        body = e.read().decode("utf-8", "replace")[:300]
-    except Exception:
-        pass
-    fail(f"answer failed: {e} {body}")
+        res = post(f"{base}/api/sessions/{sid}/dialogs/answer", retry)
+    except urllib.error.HTTPError as e2:
+        fail(f"answer failed after retry with cwd {real_cwd!r}: {e2} {error_body(e2)}")
+    except Exception as e2:
+        fail(f"answer failed after retry with cwd {real_cwd!r}: {e2}")
 except Exception as e:
     fail(f"answer failed: {e}")
 

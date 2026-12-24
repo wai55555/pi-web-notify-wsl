@@ -4,9 +4,13 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_DIR="${PI_NOTIFY_BIN_DIR:-$HOME/.local/bin}"
-STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
-
+# Absolutize path overrides up front: the generated config (config.env,
+# pi-notify.json) is read later from other working directories, and the
+# Windows helpers are launched from a different directory. A relative override
+# therefore stays resolved against the caller's cwd.
+abs_path() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+BIN_DIR="$(abs_path "${PI_NOTIFY_BIN_DIR:-$HOME/.local/bin}")"
+STATE_DIR="$(abs_path "${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}")"
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
@@ -21,9 +25,18 @@ command -v powershell.exe >/dev/null 2>&1 || [ -x /mnt/c/Windows/System32/Window
 # translated to a Windows path. When Windows' \\wsl.localhost share is not
 # reachable, the launch fails with "Invalid argument" and the caller's cwd
 # may be on the Linux filesystem (pi-web's session daemon runs from $HOME).
-cd "$(wslpath -u 'C:\' 2>/dev/null || echo /mnt/c)" 2>/dev/null || true
-WIN_LOCALAPPDATA_WIN="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
-[ -n "$WIN_LOCALAPPDATA_WIN" ] || die "could not read %LOCALAPPDATA% from Windows"
+# The switch happens in a subshell, so relative overrides (PI_NOTIFY_BIN_DIR,
+# PI_NOTIFY_STATE_DIR, ...) still resolve from the caller's cwd.
+WIN_VISIBLE_DIR="$(wslpath -u 'C:\' 2>/dev/null || echo /mnt/c)"
+WIN_LOCALAPPDATA_WIN="$(
+  if cd "$WIN_VISIBLE_DIR" 2>/dev/null || cd /mnt/c 2>/dev/null; then
+    cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r'
+  else
+    printf 'install.sh: no Windows-visible directory to run cmd.exe from (tried %s and /mnt/c)\n' "$WIN_VISIBLE_DIR" >&2
+  fi
+)"
+[ -n "$WIN_LOCALAPPDATA_WIN" ] \
+  || die "could not read %LOCALAPPDATA% from Windows (check Windows interop: 'cd /mnt/c && cmd.exe /c echo %LOCALAPPDATA%')"
 WIN_DIR_WIN="${PI_NOTIFY_WIN_DIR_WIN:-$WIN_LOCALAPPDATA_WIN\\pi-notify}"
 WIN_DIR="$(wslpath -u "$WIN_DIR_WIN")"
 mkdir -p "$WIN_DIR/sounds" "$STATE_DIR" "$BIN_DIR"

@@ -18,12 +18,6 @@ mkdir -p "$STATE_DIR" 2>/dev/null
 WIN_DIR_UNIX=$(wslpath -u "$WIN_DIR" 2>/dev/null || echo "$WIN_DIR")
 POPUP="$WIN_DIR_UNIX/popup.ps1"
 [ -f "$POPUP" ] || exit 0
-# WSL interop (powershell.exe) needs a cwd that can be translated to a
-# Windows path. When Windows' \\wsl.localhost share is unreachable the
-# launch fails with "Invalid argument", and the caller's cwd may be on the
-# Linux filesystem (the pi-web session daemon runs from $HOME), so switch
-# to the Windows data dir first. Everything below uses absolute paths.
-cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
 
 title="${1-}"; body="${2-}"; secs="${3:-6}"; hint="${4-}"; dialog_id="${5-}"; session_id="${6-}"
 hint_b64=""
@@ -40,7 +34,16 @@ args="'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','$(wslp
 [ -n "$dialog_id" ] && args="$args,'-DialogId','$dialog_id'"
 [ -n "$session_id" ] && args="$args,'-SessionId','$session_id'"
 
-"$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
-  -NoProfile -NonInteractive -Command \
-  "Start-Process -FilePath '$PWSH' -WindowStyle Hidden -ArgumentList $args" >/dev/null 2>&1 &
+# WSL interop (powershell.exe) needs a cwd that can be translated to a Windows
+# path. When Windows' \\wsl.localhost share is unreachable, launching from a
+# Linux-filesystem cwd fails with "Invalid argument" - and the caller's cwd is
+# often $HOME (the pi-web session daemon). Switch to the Windows data dir for
+# the launch only, in a subshell, so relative overrides (PI_NOTIFY_STATE_DIR
+# and friends) keep resolving from the caller's cwd.
+(
+  cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
+  "$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
+    -NoProfile -NonInteractive -Command \
+    "Start-Process -FilePath '$PWSH' -WindowStyle Hidden -ArgumentList $args" >/dev/null 2>&1
+) &
 exit 0
