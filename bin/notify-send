@@ -21,6 +21,12 @@ MSGDIR="$WIN_DIR_UNIX/msg"
 POPUP="$WIN_DIR_UNIX/popup.ps1"
 TOAST="$WIN_DIR_UNIX/toast.ps1"
 [ -f "$POPUP" ] || POPUP="$WIN_DIR_UNIX/popup.ps1"
+# Resolve every path before any subshell changes directory, so relative
+# overrides (PI_NOTIFY_WIN_DIR, PI_NOTIFY_PWSH, PI_NOTIFY_CONF, ...) are read
+# against the caller's cwd.
+PWSH_UNIX=$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)
+TOAST_WIN=$(wslpath -w "$TOAST")
+POPUP_WIN=$(wslpath -w "$POPUP")
 
 mode=popup
 [ -r "$VCONF" ] && mode=$(sed -n '1p' "$VCONF")
@@ -68,18 +74,18 @@ printf '%s\t%s\t%s\t%s\n' "$(date -Is)" "$mode" "$title" "$body" >>"$LOG" 2>/dev
 if [ "$mode" = "toast" ] || [ "$mode" = "both" ]; then
   (
     cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
-    "$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
+    "$PWSH_UNIX" \
       -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass \
-      -File "$(wslpath -w "$TOAST")" -MsgFile "$wmsg" >/dev/null 2>&1
+      -File "$TOAST_WIN" -MsgFile "$wmsg" >/dev/null 2>&1
   )
 fi
 
 if [ "$mode" = "popup" ] || [ "$mode" = "both" ]; then
   (
     cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
-    "$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
+    "$PWSH_UNIX" \
       -NoProfile -NonInteractive -Command \
-      "Start-Process -FilePath '$PWSH' -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','$(wslpath -w "$POPUP")','-MsgFile','$wmsg'" \
+      "Start-Process -FilePath '$PWSH' -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','$POPUP_WIN','-MsgFile','$wmsg'" \
       >/dev/null 2>&1
   )
 else

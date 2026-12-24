@@ -36,6 +36,13 @@ WAV="${PI_NOTIFY_WAV:-}"
 [ -n "$WAV" ] || { [ -r "$SOUND_CONF" ] && WAV=$(sed -n '1p' "$SOUND_CONF"); }
 [ -n "$WAV" ] || WAV="$DEFAULT_WAV"
 case "$WAV" in none|off|mute) exit 0 ;; esac
+# The launch below runs from the Windows data dir, so a relative WAV has to be
+# pinned to the caller's cwd now; otherwise it would resolve from that other
+# directory and play nothing.
+case "$WAV" in
+  [A-Za-z]:\\*|[A-Za-z]:/*|\\\\*) ;;
+  *) WAV="$(wslpath -w "$PWD/$WAV" 2>/dev/null || echo "$WAV")" ;;
+esac
 
 [ -x "$PWSH_UNIX" ] || exit 0
 start=$(date +%s%3N)

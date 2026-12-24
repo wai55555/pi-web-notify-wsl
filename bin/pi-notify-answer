@@ -53,17 +53,24 @@ except Exception as e:
 # session started in a subdirectory has a different cwd, and pi-web resolves
 # the session file by exact cwd match, so a workspace path 404s.
 cwd_by_session = {}
+own_cwd = set()
 try:
     board = get(f"{base}/api/session-board")
     for listing in board.get("listings", []):
         listing_cwd = listing.get("cwd")
         for entry in listing.get("sessions", []):
+            sid_entry = entry.get("id", "")
             own = entry.get("cwd") if isinstance(entry.get("cwd"), str) and entry.get("cwd") else None
-            resolved = own or (listing_cwd if isinstance(listing_cwd, str) else "")
-            # Skip empty: a later entry without a cwd must not erase a cwd
-            # already learned for the same session.
-            if resolved:
-                cwd_by_session[entry.get("id", "")] = resolved
+            if own:
+                # An entry's own cwd always wins, wherever it appears.
+                cwd_by_session[sid_entry] = own
+                own_cwd.add(sid_entry)
+                continue
+            fallback = listing_cwd if isinstance(listing_cwd, str) and listing_cwd else ""
+            # Fall back to the listing's workspace path only when nothing else
+            # is known: neither an own cwd nor an earlier fallback.
+            if fallback and sid_entry not in own_cwd and not cwd_by_session.get(sid_entry):
+                cwd_by_session[sid_entry] = fallback
 except Exception:
     pass
 

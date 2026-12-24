@@ -162,9 +162,11 @@ function logUiPrompt(line) {
  * the prompt title, otherwise the ids we could not pin down (dialogId empty).
  *
  * Retrying only absorbs a dialog that registers a moment late: a scoped lookup
- * that sees zero candidates may be retried. It never re-pins after two or more
- * candidates were seen, and never widens the unscoped (cross-session) window,
- * because answering the wrong dialog can run something irreversible.
+ * that saw zero candidates may be retried. A dialog is pinned only when a
+ * lookup actually observed exactly one candidate - never after two or more
+ * were seen, never on an unscoped (cross-session) match, and never after a
+ * failed lookup, because an error hides how many candidates exist and
+ * answering the wrong dialog can run something irreversible.
  */
 async function resolvePendingDialog(sessionId, title, attempts = 3) {
   const out = { sessionId: sessionId || "", dialogId: "" };
@@ -175,22 +177,24 @@ async function resolvePendingDialog(sessionId, title, attempts = 3) {
   let lastError = null;
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 300));
+    let targets;
     try {
-      const targets = await matchingDialogs(out.sessionId, title);
-      count = targets.length;
-      lastError = null;
-      if (count === 1 && targets[0].dialogId) {
-        out.dialogId = targets[0].dialogId;
-        out.sessionId = out.sessionId || targets[0].sessionId;
-        logUiPrompt(`resolved dialog ${out.dialogId.slice(0, 8)} for session ${(out.sessionId || "?").slice(0, 8)}`);
-        return out;
-      }
-      // Only a zero-candidate scoped lookup is worth another look.
-      if (!(scoped && count === 0)) break;
+      targets = await matchingDialogs(out.sessionId, title);
     } catch (error) {
+      // Do not retry into a pin we could not verify.
       lastError = error;
-      if (!scoped) break;
+      break;
     }
+    lastError = null;
+    count = targets.length;
+    if (count === 1 && targets[0].dialogId) {
+      out.dialogId = targets[0].dialogId;
+      out.sessionId = out.sessionId || targets[0].sessionId;
+      logUiPrompt(`resolved dialog ${out.dialogId.slice(0, 8)} for session ${(out.sessionId || "?").slice(0, 8)}`);
+      return out;
+    }
+    // Only a zero-candidate scoped lookup is worth another look.
+    if (!(scoped && count === 0)) break;
   }
   if (lastError) {
     logUiPrompt(`resolve failed: ${lastError?.message ?? lastError}`);

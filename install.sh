@@ -28,16 +28,27 @@ command -v powershell.exe >/dev/null 2>&1 || [ -x /mnt/c/Windows/System32/Window
 # The switch happens in a subshell, so relative overrides (PI_NOTIFY_BIN_DIR,
 # PI_NOTIFY_STATE_DIR, ...) still resolve from the caller's cwd.
 WIN_VISIBLE_DIR="$(wslpath -u 'C:\' 2>/dev/null || echo /mnt/c)"
+PROBE_ERR="$(mktemp 2>/dev/null || echo /dev/null)"
 WIN_LOCALAPPDATA_WIN="$(
   if cd "$WIN_VISIBLE_DIR" 2>/dev/null || cd /mnt/c 2>/dev/null; then
-    cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r'
+    cmd.exe /c 'echo %LOCALAPPDATA%' 2>"$PROBE_ERR" | tr -d '\r' || true
   else
-    printf 'install.sh: no Windows-visible directory to run cmd.exe from (tried %s and /mnt/c)\n' "$WIN_VISIBLE_DIR" >&2
+    printf 'no Windows-visible directory to run cmd.exe from (tried %s and /mnt/c)' "$WIN_VISIBLE_DIR" >"$PROBE_ERR"
   fi
 )"
-[ -n "$WIN_LOCALAPPDATA_WIN" ] \
-  || die "could not read %LOCALAPPDATA% from Windows (check Windows interop: 'cd /mnt/c && cmd.exe /c echo %LOCALAPPDATA%')"
+if [ -z "$WIN_LOCALAPPDATA_WIN" ]; then
+  reason="$(tr -d '\r' < "$PROBE_ERR" 2>/dev/null | head -2 | tr '\n' ' ')"
+  [ "$PROBE_ERR" != /dev/null ] && rm -f "$PROBE_ERR"
+  die "could not read %LOCALAPPDATA% from Windows${reason:+: $reason} (check Windows interop: 'cd /mnt/c && cmd.exe /c echo %LOCALAPPDATA%')"
+fi
+[ "$PROBE_ERR" != /dev/null ] && rm -f "$PROBE_ERR"
 WIN_DIR_WIN="${PI_NOTIFY_WIN_DIR_WIN:-$WIN_LOCALAPPDATA_WIN\\pi-notify}"
+# Generated config can be read from any cwd, so the Windows data dir must be an
+# absolute Windows path.
+case "$WIN_DIR_WIN" in
+  [A-Za-z]:\\*|[A-Za-z]:/*|\\\\*) ;;
+  *) die "Windows data dir must be an absolute Windows path (got: $WIN_DIR_WIN)" ;;
+esac
 WIN_DIR="$(wslpath -u "$WIN_DIR_WIN")"
 mkdir -p "$WIN_DIR/sounds" "$STATE_DIR" "$BIN_DIR"
 
