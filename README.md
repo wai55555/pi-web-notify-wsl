@@ -127,8 +127,9 @@ answers that dialog (`~/.local/share/pi-notify/answer.log`), and the chat report
 At `ui_prompt_start` the extension asks pi-web which dialog this session is
 blocked on and embeds that `dialogId` (plus the session id) in the popup, so the
 buttons answer that exact dialog. If it cannot pin one down, the popup still
-shows but the helper refuses to guess: the attempt is logged and nothing is
-answered (`~/.local/share/pi-notify/ui-prompt.log`).
+shows but its 承認 / 却下 buttons are disabled, and the helper refuses to guess:
+the refusal is logged and nothing is answered
+(`~/.local/share/pi-notify/ui-prompt.log`, `answer.log`).
 
 ## Security notes
 
@@ -149,8 +150,10 @@ answered (`~/.local/share/pi-notify/ui-prompt.log`).
 - **Network**: the approval helper talks only to `127.0.0.1` (pi-web), using the
   URL from `config.env`.
 - **Fail-closed approvals**: the buttons only answer when exactly one pending
-  dialog matches. If the dialog is gone or ambiguous nothing is answered and the
-  reason is written to `answer.log`.
+  dialog matches and the notification carries a pinned session. Without a
+  pinned session the helper refuses before looking anything up (it does not
+  search across sessions by title). If the dialog is gone or ambiguous nothing
+  is answered and the reason is written to `answer.log`.
 
 ## Uninstall
 

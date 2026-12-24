@@ -24,6 +24,9 @@ if ($ActionHintB64 -ne '') {
   try { $ActionHint = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($ActionHintB64)) } catch { $ActionHint = '' }
 }
 $actionable = ($ActionHint -ne '')
+# The answer buttons need both ids: without them the helper refuses to answer
+# (fail-closed), so they are shown disabled instead of looking usable.
+$pinned = ($actionable -and $DialogId -ne '' -and $SessionId -ne '')
 
 function Log([string]$line) {
   try { [System.IO.File]::AppendAllText($log, ((Get-Date).ToString('HH:mm:ss') + " " + $line + "`r`n"), [System.Text.Encoding]::UTF8) } catch { }
@@ -229,6 +232,11 @@ public class PiWin32 {
     $btnOk.Add_Click({ SendAnswer 'approve'; $form.Close() })
     $btnNg.Add_Click({ SendAnswer 'deny'; $form.Close() })
     $btnPi.Add_Click({ ActivatePiWeb | Out-Null; $form.Close() })
+    if (-not $pinned) {
+      $btnOk.Enabled = $false
+      $btnNg.Enabled = $false
+      Log("answer buttons disabled: dialog not pinned")
+    }
     $form.Controls.Add($btnOk); $form.Controls.Add($btnNg); $form.Controls.Add($btnPi)
   }
 

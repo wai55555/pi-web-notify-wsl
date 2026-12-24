@@ -199,7 +199,10 @@ async function resolvePendingDialog(sessionId, title, attempts = 3) {
   if (lastError) {
     logUiPrompt(`resolve failed: ${lastError?.message ?? lastError}`);
   } else {
-    logUiPrompt(`unresolved: ${count} candidate(s) for title ${JSON.stringify((title ?? "").slice(0, 60))}`);
+    // Without a session id nothing can be pinned: the answer helper refuses
+    // to answer such a notification.
+    const why = scoped ? "" : " (no session pinned - answering refused)";
+    logUiPrompt(`unresolved: ${count} candidate(s) for title ${JSON.stringify((title ?? "").slice(0, 60))}${why}`);
   }
   return out;
 }

@@ -5,7 +5,10 @@
 #
 # Without a dialog id the helper answers only when exactly one pending
 # confirm/select dialog matches the hint. Anything ambiguous is left alone and
-# logged: answering the wrong dialog is worse than answering nothing.
+# logged: answering the wrong dialog is worse than answering nothing. A
+# notification whose session could not be pinned is refused outright: looking
+# up a dialog across sessions by title alone can approve another session's
+# irreversible action.
 set -uo pipefail
 
 CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
@@ -19,6 +22,12 @@ LOG="$STATE_DIR/answer.log"
 import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
 
 act, hint, dialog_id, wanted_session, base = sys.argv[1:6]
+if not wanted_session:
+    # Fail closed: no session pin means a lookup by title would span every
+    # session, and answering a same-titled dialog in another session could run
+    # something irreversible.
+    print(f"{act}: no session pinned for this notification - refusing to answer (fail-closed)")
+    raise SystemExit(4)
 if hint:
     try:
         hint = base64.b64decode(hint.encode()).decode("utf-8", "replace")
@@ -123,7 +132,7 @@ for st in as_list(data.get("statuses")):
     sid = st.get("sessionId") if isinstance(st.get("sessionId"), str) else ""
     if not sid:
         continue
-    if wanted_session and sid != wanted_session:
+    if sid != wanted_session:
         continue
     st_cwd = st.get("cwd") if isinstance(st.get("cwd"), str) and st.get("cwd") else cwd_by_session.get(sid)
     for d in as_list(st.get("pendingDialogs")):
@@ -142,16 +151,14 @@ if dialog_id:
 else:
     hint_text = title_text(hint)
     if hint_text:
-        # Across sessions (no session id was pinned) only an exact title match
-        # counts, so a partial match after the real dialog is gone cannot
-        # approve a different one; a dialog with no title never matches.
-        exact_only = not wanted_session
+        # The session is pinned, so a partial title match stays inside this
+        # session; a dialog with no title never matches.
         matched = []
         for c in pending:
             c_title = title_text(c[2].get("title"))
             if not c_title:
                 continue
-            if c_title == hint_text or (not exact_only and (c_title in hint_text or hint_text in c_title)):
+            if c_title == hint_text or c_title in hint_text or hint_text in c_title:
                 matched.append(c)
     else:
         matched = pending
