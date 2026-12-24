@@ -96,7 +96,7 @@ def run_helper(mock, *, act="approve", hint="", dialog_id="", session=""):
         "PI_NOTIFY_WEB_URL": mock.base,
     })
     proc = subprocess.run(
-        [SHIM, act, hint, dialog_id, session],
+        ["bash", SHIM, act, hint, dialog_id, session],
         capture_output=True, text=True, timeout=30, env=env)
     log_path = os.path.join(state_dir, "answer.log")
     log = open(log_path, encoding="utf-8", errors="replace").read() if os.path.exists(log_path) else ""
