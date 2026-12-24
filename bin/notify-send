@@ -53,23 +53,43 @@ case "$mode" in
   off|none) exit 0 ;;
 esac
 
+# Resolve every path only once we are going to dispatch, and before any
+# subshell changes directory, so relative overrides (PI_NOTIFY_WIN_DIR,
+# PI_NOTIFY_PWSH, PI_NOTIFY_CONF, ...) are read against the caller's cwd.
+PWSH_UNIX=$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)
+PWSH_WIN=$(wslpath -w "$PWSH_UNIX" 2>/dev/null || echo "$PWSH")
+TOAST_WIN=$(wslpath -w "$TOAST" 2>/dev/null || echo "$TOAST")
+POPUP_WIN=$(wslpath -w "$POPUP" 2>/dev/null || echo "$POPUP")
+
 mkdir -p "$MSGDIR" 2>/dev/null
 msg=$(mktemp "$MSGDIR/msg-XXXXXX.txt" 2>/dev/null) || exit 0
 printf '%s\n%s\n' "$title" "$body" >"$msg"
 wmsg=$(wslpath -w "$msg")
 printf '%s\t%s\t%s\t%s\n' "$(date -Is)" "$mode" "$title" "$body" >>"$LOG" 2>/dev/null
 
+# WSL interop (powershell.exe) needs a cwd that can be translated to a Windows
+# path. When Windows' \\wsl.localhost share is unreachable, launching from a
+# Linux-filesystem cwd fails with "Invalid argument" - and callers may run from
+# $HOME (the pi-web session daemon). Each launch switches to the Windows data
+# dir inside a subshell, so relative overrides (PI_NOTIFY_STATE_DIR, PI_NOTIFY_CONF,
+# ...) still resolve from the caller's cwd.
 if [ "$mode" = "toast" ] || [ "$mode" = "both" ]; then
-  "$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
-    -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass \
-    -File "$(wslpath -w "$TOAST")" -MsgFile "$wmsg" >/dev/null 2>&1
+  (
+    cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
+    "$PWSH_UNIX" \
+      -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass \
+      -File "$TOAST_WIN" -MsgFile "$wmsg" >/dev/null 2>&1
+  )
 fi
 
 if [ "$mode" = "popup" ] || [ "$mode" = "both" ]; then
-  "$(wslpath -u "$PWSH" 2>/dev/null || echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe)" \
-    -NoProfile -NonInteractive -Command \
-    "Start-Process -FilePath '$PWSH' -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','$(wslpath -w "$POPUP")','-MsgFile','$wmsg'" \
-    >/dev/null 2>&1
+  (
+    cd "$WIN_DIR_UNIX" 2>/dev/null || cd /mnt/c 2>/dev/null || true
+    "$PWSH_UNIX" \
+      -NoProfile -NonInteractive -Command \
+      "Start-Process -FilePath '$PWSH_WIN' -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','$POPUP_WIN','-MsgFile','$wmsg'" \
+      >/dev/null 2>&1
+  )
 else
   rm -f "$msg"
 fi

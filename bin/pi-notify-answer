@@ -5,7 +5,10 @@
 #
 # Without a dialog id the helper answers only when exactly one pending
 # confirm/select dialog matches the hint. Anything ambiguous is left alone and
-# logged: answering the wrong dialog is worse than answering nothing.
+# logged: answering the wrong dialog is worse than answering nothing. A
+# notification whose session could not be pinned is refused outright: looking
+# up a dialog across sessions by title alone can approve another session's
+# irreversible action.
 set -uo pipefail
 
 CONF="${PI_NOTIFY_CONF:-$HOME/.local/share/pi-notify/config.env}"
@@ -16,9 +19,15 @@ mkdir -p "$STATE_DIR" 2>/dev/null
 LOG="$STATE_DIR/answer.log"
 
 "${PI_NOTIFY_PYTHON:-/usr/bin/python3}" - "${1:-approve}" "${2-}" "${3-}" "${4-}" "${PI_NOTIFY_WEB_URL:-http://127.0.0.1:8504}" <<'PY' 2>&1 | tee -a "$LOG"
-import base64, json, sys, urllib.error, urllib.request
+import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
 
 act, hint, dialog_id, wanted_session, base = sys.argv[1:6]
+if not wanted_session:
+    # Fail closed: no session pin means a lookup by title would span every
+    # session, and answering a same-titled dialog in another session could run
+    # something irreversible.
+    print(f"{act}: no session pinned for this notification - refusing to answer (fail-closed)")
+    raise SystemExit(4)
 if hint:
     try:
         hint = base64.b64decode(hint.encode()).decode("utf-8", "replace")
@@ -42,47 +51,119 @@ def fail(message, code=1):
     print(f"{act}: {message}")
     raise SystemExit(code)
 
+def _unexpected(exc_type, exc, tb):
+    print(f"{act}: unexpected error: {exc_type.__name__}: {exc}")
+
+sys.excepthook = _unexpected
+
+def as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+def as_list(value):
+    return value if isinstance(value, list) else []
+
+def title_text(value):
+    return value.strip() if isinstance(value, str) else ""
+
 
 try:
     data = get(f"{base}/api/sessions/statuses")
 except Exception as e:
     fail(f"statuses failed: {e}")
+if not isinstance(data, dict):
+    fail("statuses failed: unexpected response shape")
 
 # The status payload has no cwd, so map session -> cwd from the session board.
+# IMPORTANT: use the entry's OWN cwd, not the listing's workspace path - a
+# session started in a subdirectory has a different cwd, and pi-web resolves
+# the session file by exact cwd match, so a workspace path 404s.
 cwd_by_session = {}
+own_cwd = set()
 try:
-    board = get(f"{base}/api/session-board")
-    for listing in board.get("listings", []):
-        cwd = listing.get("cwd")
-        for entry in listing.get("sessions", []):
-            if isinstance(cwd, str) and cwd:
-                cwd_by_session[entry.get("id", "")] = cwd
+    board = as_dict(get(f"{base}/api/session-board"))
+    for listing in as_list(board.get("listings")):
+        listing = as_dict(listing)
+        listing_cwd = listing.get("cwd")
+        for entry in as_list(listing.get("sessions")):
+            entry = as_dict(entry)
+            sid_entry = entry.get("id") if isinstance(entry.get("id"), str) else ""
+            if not sid_entry:
+                continue
+            own = entry.get("cwd") if isinstance(entry.get("cwd"), str) and entry.get("cwd") else None
+            if own:
+                # An entry's own cwd wins over any listing fallback; the first
+                # own cwd seen is kept so a conflicting later listing cannot
+                # flip it back and forth nondeterministically.
+                if sid_entry not in own_cwd:
+                    cwd_by_session[sid_entry] = own
+                    own_cwd.add(sid_entry)
+                continue
+            fallback = listing_cwd if isinstance(listing_cwd, str) and listing_cwd else ""
+            # Fall back to the listing's workspace path only when nothing else
+            # is known: neither an own cwd nor an earlier fallback.
+            if fallback and sid_entry not in own_cwd and not cwd_by_session.get(sid_entry):
+                cwd_by_session[sid_entry] = fallback
 except Exception:
     pass
 
+
+def locate_cwd(session_id, start_dir):
+    """Ask the daemon where a session lives (works even when the board lacks it).
+
+    pi-web requires the cwd query parameter but only uses it as the directory it
+    scans first before it walks the whole session store, so the session's own cwd
+    is a sensible start dir and the home directory serves when that is unknown.
+    """
+    try:
+        query = urllib.parse.urlencode({"cwd": start_dir or os.path.expanduser("~")})
+        return get(f"{base}/api/sessions/{session_id}/locate?{query}").get("cwd")
+    except Exception:
+        return None
+
+def error_body(e):
+    try:
+        return e.read().decode("utf-8", "replace")[:300]
+    except Exception:
+        return ""
+
 pending = []
-for st in data.get("statuses", []):
-    sid = st.get("sessionId")
-    if wanted_session and sid != wanted_session:
+for st in as_list(data.get("statuses")):
+    st = as_dict(st)
+    sid = st.get("sessionId") if isinstance(st.get("sessionId"), str) else ""
+    if not sid:
         continue
-    for d in st.get("pendingDialogs") or []:
+    if sid != wanted_session:
+        continue
+    st_cwd = st.get("cwd") if isinstance(st.get("cwd"), str) and st.get("cwd") else cwd_by_session.get(sid)
+    for d in as_list(st.get("pendingDialogs")):
+        d = as_dict(d)
         if d.get("kind") not in ("confirm", "select"):
             continue
-        pending.append((sid, st.get("cwd") or cwd_by_session.get(sid), d))
+        dlg_key = d.get("dialogId")
+        if not isinstance(dlg_key, str) or not dlg_key:
+            continue
+        pending.append((sid, st_cwd, d))
 
 if dialog_id:
     chosen = [c for c in pending if c[2].get("dialogId") == dialog_id]
     if len(chosen) != 1:
         fail(f"dialog {dialog_id} is no longer pending (matched {len(chosen)})", 2)
 else:
-    if hint:
-        matched = [c for c in pending
-                   if (c[2].get("title") or "").strip() and
-                   ((c[2].get("title") or "").strip() in hint or hint in (c[2].get("title") or "").strip())]
+    hint_text = title_text(hint)
+    if hint_text:
+        # The session is pinned, so a partial title match stays inside this
+        # session; a dialog with no title never matches.
+        matched = []
+        for c in pending:
+            c_title = title_text(c[2].get("title"))
+            if not c_title:
+                continue
+            if c_title == hint_text or c_title in hint_text or hint_text in c_title:
+                matched.append(c)
     else:
         matched = pending
     if len(matched) != 1:
-        detail = "; ".join(f"{c[0][:8]}:{(c[2].get('title') or '')[:40]}" for c in pending[:4])
+        detail = "; ".join(f"{c[0][:8]}:{title_text(c[2].get('title'))[:40]}" for c in pending[:4])
         fail(f"ambiguous ({len(matched)} match, {len(pending)} pending) - not answering [{detail}]", 3)
     chosen = matched
 
@@ -94,12 +175,22 @@ if isinstance(cwd, str) and cwd:
 try:
     res = post(f"{base}/api/sessions/{sid}/dialogs/answer", payload)
 except urllib.error.HTTPError as e:
-    body = ""
+    body = error_body(e)
+    if e.code != 404:
+        fail(f"answer failed: {e} {body}")
+    # Not found under that cwd: ask the daemon where it lives and retry once
+    # (also covers fork/subsession ids the board cannot map).
+    real_cwd = locate_cwd(sid, cwd if isinstance(cwd, str) else "")
+    if not isinstance(real_cwd, str) or not real_cwd or real_cwd == cwd:
+        fail(f"answer failed: {e} {body} (locate={real_cwd!r})")
+    print(f"{act}: cwd {cwd!r} -> {real_cwd!r}, retrying")
+    retry = {"dialogId": dlg["dialogId"], "value": act == "approve", "cwd": real_cwd}
     try:
-        body = e.read().decode("utf-8", "replace")[:300]
-    except Exception:
-        pass
-    fail(f"answer failed: {e} {body}")
+        res = post(f"{base}/api/sessions/{sid}/dialogs/answer", retry)
+    except urllib.error.HTTPError as e2:
+        fail(f"answer failed after retry with cwd {real_cwd!r}: {e2} {error_body(e2)}")
+    except Exception as e2:
+        fail(f"answer failed after retry with cwd {real_cwd!r}: {e2}")
 except Exception as e:
     fail(f"answer failed: {e}")
 

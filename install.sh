@@ -4,9 +4,13 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_DIR="${PI_NOTIFY_BIN_DIR:-$HOME/.local/bin}"
-STATE_DIR="${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}"
-
+# Absolutize path overrides up front: the generated config (config.env,
+# pi-notify.json) is read later from other working directories, and the
+# Windows helpers are launched from a different directory. A relative override
+# therefore stays resolved against the caller's cwd.
+abs_path() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+BIN_DIR="$(abs_path "${PI_NOTIFY_BIN_DIR:-$HOME/.local/bin}")"
+STATE_DIR="$(abs_path "${PI_NOTIFY_STATE_DIR:-$HOME/.local/share/pi-notify}")"
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
@@ -17,10 +21,38 @@ command -v powershell.exe >/dev/null 2>&1 || [ -x /mnt/c/Windows/System32/Window
   || die "powershell.exe not reachable (is Windows interop enabled?)"
 
 # --- Windows data dir -----------------------------------------------------
-WIN_LOCALAPPDATA_WIN="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
-[ -n "$WIN_LOCALAPPDATA_WIN" ] || die "could not read %LOCALAPPDATA% from Windows"
+# Windows interop (cmd.exe / powershell.exe) needs a cwd that can be
+# translated to a Windows path. When Windows' \\wsl.localhost share is not
+# reachable, the launch fails with "Invalid argument" and the caller's cwd
+# may be on the Linux filesystem (pi-web's session daemon runs from $HOME).
+# The switch happens in a subshell, so relative overrides (PI_NOTIFY_BIN_DIR,
+# PI_NOTIFY_STATE_DIR, ...) still resolve from the caller's cwd.
+WIN_VISIBLE_DIR="$(wslpath -u 'C:\' 2>/dev/null || echo /mnt/c)"
+PROBE_ERR="$(abs_path "$(mktemp 2>/dev/null || echo /dev/null)")"
+WIN_LOCALAPPDATA_WIN="$(
+  if cd "$WIN_VISIBLE_DIR" 2>/dev/null || cd /mnt/c 2>/dev/null; then
+    cmd.exe /c 'echo %LOCALAPPDATA%' 2>"$PROBE_ERR" | tr -d '\r' || true
+  else
+    printf 'no Windows-visible directory to run cmd.exe from (tried %s and /mnt/c)' "$WIN_VISIBLE_DIR" >"$PROBE_ERR"
+  fi
+)"
+if [ -z "$WIN_LOCALAPPDATA_WIN" ]; then
+  # Read the probe stderr without an early-exit consumer (head/SIGPIPE under
+  # pipefail would abort the script before this diagnostic is printed).
+  reason="$(sed -n '1,2p' "$PROBE_ERR" 2>/dev/null | tr -d '\r' | tr '\n' ' ' || true)"
+  [ "$PROBE_ERR" != /dev/null ] && rm -f "$PROBE_ERR"
+  die "could not read %LOCALAPPDATA% from Windows${reason:+: $reason} (check Windows interop: 'cd /mnt/c && cmd.exe /c echo %LOCALAPPDATA%')"
+fi
+[ "$PROBE_ERR" != /dev/null ] && rm -f "$PROBE_ERR"
 WIN_DIR_WIN="${PI_NOTIFY_WIN_DIR_WIN:-$WIN_LOCALAPPDATA_WIN\\pi-notify}"
-WIN_DIR="$(wslpath -u "$WIN_DIR_WIN")"
+# Generated config can be read from any cwd, so the Windows data dir must be an
+# absolute Windows path.
+case "$WIN_DIR_WIN" in
+  [A-Za-z]:\\*|[A-Za-z]:/*|\\\\*) ;;
+  *) die "Windows data dir must be an absolute Windows path (got: $WIN_DIR_WIN)" ;;
+esac
+WIN_DIR="$(wslpath -u "$WIN_DIR_WIN" 2>/dev/null)" \
+  || die "could not translate the Windows data dir to a WSL path: $WIN_DIR_WIN (wslpath -u failed)"
 mkdir -p "$WIN_DIR/sounds" "$STATE_DIR" "$BIN_DIR"
 
 # --- Windows side ---------------------------------------------------------

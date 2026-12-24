@@ -144,6 +144,8 @@ function selfInstall() {
 }
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || `${os.homedir()}/.pi/agent`;
 const WEB_URL = process.env.PI_NOTIFY_WEB_URL || "http://127.0.0.1:8504";
+// One statuses lookup must not hang the popup that follows it.
+const STATUS_TIMEOUT_MS = 5000;
 const UI_LOG = `${STATE_DIR}/ui-prompt.log`;
 
 function logUiPrompt(line) {
@@ -158,33 +160,77 @@ function logUiPrompt(line) {
  * Ask pi-web which dialog this session is currently blocked on.
  * Returns { sessionId, dialogId } when exactly one confirm/select dialog matches
  * the prompt title, otherwise the ids we could not pin down (dialogId empty).
+ *
+ * Retrying only absorbs a dialog that registers a moment late: a scoped lookup
+ * that saw zero candidates may be retried. A dialog is pinned only when a
+ * lookup actually observed exactly one candidate while scoped to this session
+ * - never after two or more were seen, never on an unscoped (cross-session)
+ * match, and never after a failed lookup, because an error hides how many
+ * candidates exist and answering the wrong dialog can run something
+ * irreversible.
  */
-async function resolvePendingDialog(sessionId, title) {
+async function resolvePendingDialog(sessionId, title, attempts = 3) {
   const out = { sessionId: sessionId || "", dialogId: "" };
-  try {
-    const res = await fetch(`${WEB_URL}/api/sessions/statuses`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const targets = [];
-    for (const status of data?.statuses ?? []) {
-      if (sessionId && status?.sessionId !== sessionId) continue;
-      for (const dialog of status?.pendingDialogs ?? []) {
-        if (dialog?.kind !== "confirm" && dialog?.kind !== "select") continue;
-        if (title && (dialog?.title ?? "").trim() && (dialog?.title ?? "").trim() !== title.trim()) continue;
-        targets.push({ sessionId: status?.sessionId ?? "", dialogId: dialog?.dialogId ?? "" });
-      }
+  // Without a session id the match spans every session, so a single candidate
+  // could belong to another session: never pin, and never retry.
+  const scoped = Boolean(out.sessionId);
+  let count = 0;
+  let lastError = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 300));
+    let targets;
+    try {
+      targets = await matchingDialogs(out.sessionId, title);
+    } catch (error) {
+      // Do not retry into a pin we could not verify.
+      lastError = error;
+      break;
     }
-    if (targets.length === 1 && targets[0].dialogId) {
+    lastError = null;
+    count = targets.length;
+    if (scoped && count === 1 && targets[0].dialogId) {
       out.dialogId = targets[0].dialogId;
-      out.sessionId = out.sessionId || targets[0].sessionId;
       logUiPrompt(`resolved dialog ${out.dialogId.slice(0, 8)} for session ${(out.sessionId || "?").slice(0, 8)}`);
-    } else {
-      logUiPrompt(`unresolved: ${targets.length} candidate(s) for title ${JSON.stringify((title ?? "").slice(0, 60))}`);
+      return out;
     }
-  } catch (error) {
-    logUiPrompt(`resolve failed: ${error?.message ?? error}`);
+    // Only a zero-candidate scoped lookup is worth another look.
+    if (!(scoped && count === 0)) break;
+  }
+  if (lastError) {
+    logUiPrompt(`resolve failed: ${lastError?.message ?? lastError}`);
+  } else {
+    // Without a session id nothing can be pinned: the answer helper refuses
+    // to answer such a notification.
+    const why = scoped ? "" : " (no session pinned - answering refused)";
+    logUiPrompt(`unresolved: ${count} candidate(s) for title ${JSON.stringify((title ?? "").slice(0, 60))}${why}`);
   }
   return out;
+}
+
+/** One lookup; throws on transport or HTTP failure. */
+async function matchingDialogs(sessionId, title) {
+  const res = await fetch(`${WEB_URL}/api/sessions/statuses`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  const wanted = typeof title === "string" ? title.trim() : "";
+  const targets = [];
+  for (const status of Array.isArray(data?.statuses) ? data.statuses : []) {
+    if (sessionId && status?.sessionId !== sessionId) continue;
+    for (const dialog of Array.isArray(status?.pendingDialogs) ? status.pendingDialogs : []) {
+      if (dialog?.kind !== "confirm" && dialog?.kind !== "select") continue;
+      const dlgTitle = typeof dialog?.title === "string" ? dialog.title.trim() : "";
+      // A dialog without a title never matches a titled prompt.
+      if (wanted && dlgTitle !== wanted) continue;
+      targets.push({
+        sessionId: typeof status?.sessionId === "string" ? status.sessionId : "",
+        dialogId: typeof dialog?.dialogId === "string" ? dialog.dialogId : "",
+      });
+    }
+  }
+  return targets;
 }
 
 function currentSessionId(ctx) {
